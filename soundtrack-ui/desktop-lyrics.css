@@ -1,0 +1,15 @@
+:root{color-scheme:dark;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;background:#1b1826;color:#ece6f7}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;position:relative;display:grid;place-items:center;overflow:hidden;
+  background:radial-gradient(ellipse at 45% 108%,#312337 0,#1b1826 68%);
+  -webkit-app-region:drag;app-region:drag;user-select:none}
+main{width:100%;min-width:0;padding:5px 51px;text-align:center}
+#desktopLine{font-size:clamp(18px,4.35vw,29px);line-height:1.24;font-weight:700;white-space:pre-wrap;
+  overflow-wrap:anywhere;color:#9b8fae;max-height:2.48em;overflow:hidden}
+#desktopLine .desktop-word{display:inline-block;max-width:100%;overflow-wrap:anywhere;color:transparent;
+  background:linear-gradient(90deg,#ffce81 var(--fill,0%),#afa3c2 0);background-clip:text}
+#desktopTrack{margin-top:5px;color:#9c90aa;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#desktopPin{position:absolute;z-index:1;top:7px;right:11px;display:grid;place-items:center;width:29px;height:29px;border-radius:7px;
+  border:1px solid #43384f;background:#211c2c;color:#a89bbd;cursor:pointer;-webkit-app-region:no-drag;app-region:no-drag}
+#desktopPin[aria-pressed="true"],#desktopPin:hover{color:#ffb8d4;background:#36253a;border-color:#795167}
+#desktopPin svg{width:16px;height:16px;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;fill:none}

@@ -1,0 +1,21 @@
+声轨 1.6.0
+
+本安装包在安装时从 PyPI 和 GitHub 下载 CharlesPikachu 发布的 musicdl 及示例文件，并在本机应用声轨的界面改动。首次安装需要访问这两个上游站点。musicdl 按 PolyForm Noncommercial 1.0.0 提供，完整文本见安装目录中的 licenses\musicdl-LICENSE.txt。请按其上游说明使用和分发。
+项目源码与原始声明：https://github.com/CharlesPikachu/musicdl
+
+安装包内置 Python 运行环境。Python 许可证见 runtime\LICENSE.txt。第三方 Python 组件的声明见 runtime\Lib\site-packages 中各组件的许可证和元数据。包括 pywidevine 的 Python 源文件。相关上游源码可从各组件的 Project-URL 或 PyPI 项目页获取。
+https://www.python.org/downloads/release/python-31210/
+https://pypi.org/project/pywidevine/1.9.0/
+https://pypi.org/project/av/17.1.0/
+https://pypi.org/project/nodejs-wheel-binaries/24.19.0/
+
+Microsoft WebView2 组件的许可证见 soundtrack-runtime\LICENSE.txt。若 Windows 上没有 WebView2 Runtime，首次安装需要联网下载。
+https://developer.microsoft.com/microsoft-edge/webview2/
+
+安装包内置 FFmpeg 9.1（GyanD essentials 构建，用于公开非加密 HLS 流媒体播放），许可证全文见 tools\FFMPEG-LICENSE.txt（GNU GPL v3）。对应源码可从 FFmpeg 官网及构建发布页获取：
+https://ffmpeg.org/download.html
+https://www.gyan.dev/ffmpeg/builds/
+
+安装包内置 Node.js 24.15.0（许可证见 tools\node\LICENSE.txt）、N_m3u8DL-RE 0.6.0-beta、Bento4 1.6.0-641（许可证见 tools\Bento4-LICENSE.txt）、amdecrypt 与 quickjs-ng（许可证见 runtime\Lib\site-packages 中元数据）。
+
+歌单、喜欢、最近播放、自定义字体和导入的本地音乐保存在各用户自己的设备上；若在安装时勾选「单盘便携数据模式」，全部运行数据与缓存均保存在安装目录的 data\ 子目录中（不占用 C 盘）。若用户选择绑定自己的夸克网盘，凭据仅通过当前用户的 Windows DPAPI 加密保存在本机 Secrets 目录（便携模式下位于 data\Secrets\，标准模式下位于 %LOCALAPPDATA%\Soundtrack\Secrets\），不会包含在安装包或 ZIP 备份中。ZIP 备份可用于迁移歌单、封面、喜欢记录和其中可用的本地音频。音乐源由相应平台提供，在线播放、线上搜索、只读评论与公开歌单导入取决于平台和网络。

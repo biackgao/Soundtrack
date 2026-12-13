@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>声轨 · Soundtrack</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="grain"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <button type="button" class="brand-mark" id="brandMark" aria-label="声轨" style="-webkit-app-region:no-drag;app-region:no-drag;padding:0;border:none;background:transparent;cursor:pointer">
+      <span></span><span></span><span></span><span></span><span></span>
+    </button>
+    <div class="brand-text">
+      <h1>声轨</h1>
+      <p>Soundtrack · powered by musicdl</p>
+    </div>
+  </div>
+
+  <form class="search" id="searchForm" autocomplete="off">
+    <svg class="search-icon" viewBox="0 0 24 24" width="18" height="18"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><line x1="16.5" y1="16.5" x2="21" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <input id="searchInput" type="text" placeholder="搜索歌曲、艺人…" spellcheck="false">
+    <button type="submit" id="searchBtn">搜索</button>
+  </form>
+
+  <button type="button" class="topbar-project" id="topbarProjectBtn" aria-label="复制 GitHub 仓库地址">
+    <svg class="topbar-project-icon" width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+    </svg>
+    <span class="topbar-project-badge" id="topbarProjectBadge" aria-live="polite"></span>
+    <span class="topbar-project-repo" id="topbarProjectRepo"></span>
+  </button>
+
+  <div class="window-actions" id="windowActions" role="group" aria-label="窗口控制">
+    <button type="button" data-window-action="minimize" aria-label="最小化" title="最小化">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>
+    </button>
+    <button type="button" data-window-action="maximize" aria-label="最大化" title="最大化">
+      <svg class="maximize-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg>
+      <svg class="restore-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5" width="8" height="8" rx="1"/><path d="M5 3h7a1 1 0 0 1 1 1v7"/></svg>
+    </button>
+    <button type="button" data-window-action="close" aria-label="最小化到系统托盘" title="最小化到系统托盘">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="workspace">
+  <nav class="sidebar" aria-label="音乐库">
+    <button type="button" class="nav-item" data-pane="home" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-7 9 7v8a1 1 0 0 1-1 1h-5v-5H9v5H4a1 1 0 0 1-1-1z"/></svg>
+      <span>首页</span>
+    </button>
+    <button type="button" class="nav-item" id="navSearchResults" data-pane="search" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <span>搜索结果</span><small id="searchNavQuery" hidden></small>
+    </button>
+    <button type="button" class="nav-item" data-pane="daily">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2-2v4m10-4v4M3 10h18m-13 4h8m-8 3h5"/></svg>
+      <span>每日推荐</span>
+    </button>
+    <button type="button" class="nav-item" data-pane="likes">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.6c0 4.1-8.8 9-8.8 9S3.2 12.7 3.2 8.6A4.2 4.2 0 0 1 12 7.1a4.2 4.2 0 0 1 8.8 1.5z"/></svg>
+      <span>我的喜欢</span><small id="likeCount" hidden></small>
+    </button>
+    <button type="button" class="nav-item" data-pane="recent">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 1 2.3 5.7M4 7v5h5m3-4v4l3 2"/></svg>
+      <span>最近播放</span><small id="recentCount" hidden></small>
+    </button>
+    <button type="button" class="nav-item" data-pane="local">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v10H3zM12 11v5m0-5 4-1v5m-4 1c0 2-4 2-4 0s4-2 4 0m4-1c0 2-4 2-4 0s4-2 4 0"/></svg>
+      <span>本地音乐</span>
+    </button>
+    <section class="sidebar-playlists" aria-labelledby="sidebarPlaylistsTitle">
+      <div class="sidebar-playlists-heading">
+        <h2 id="sidebarPlaylistsTitle">我的歌单</h2>
+        <button type="button" id="sidebarImportPlaylist" title="导入歌单" aria-label="导入歌单链接" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
+        </button>
+      </div>
+      <div id="sidebarPlaylistList" class="sidebar-playlist-list"></div>
+    </section>
+    <div class="sidebar-tools">
+      <button type="button" id="versionInfoBtn" aria-haspopup="dialog" aria-controls="versionInfoPanel">版本信息</button>
+      <button type="button" id="fontSettingsBtn" aria-haspopup="dialog" aria-controls="fontSettingsPanel">字体设置</button>
+      <button type="button" id="quarkAccountBtn" aria-haspopup="dialog" aria-controls="quarkAccountPanel">夸克网盘<span hidden>已绑定</span></button>
+      <button type="button" id="diagnosticsBtn" aria-haspopup="dialog" aria-controls="diagnosticsPanel">数据源自检</button>
+    </div>
+    <button type="button" id="sidebarProjectCard" class="project-card">
+      <span class="project-badge" id="sidebarProjectBadge" aria-live="polite"></span>
+      <span id="sidebarProjectAuthor"></span>
+      <span id="sidebarProjectRepo"></span>
+    </button>
+  </nav>
+
+  <dialog class="playlist-dialog" id="fontSettingsPanel" aria-labelledby="fontSettingsTitle">
+    <h2 id="fontSettingsTitle">字体设置</h2>
+    <div id="fontPreviewBox">夜色与旋律 · Midnight Radio<br><small>正在播放　Track 08 / 12　03:45</small></div>
+    <div class="font-row">
+      <div>中文字体<small id="zhFontStatus">默认字体</small></div>
+      <button type="button" id="uploadZhFont">导入中文字体</button>
+      <button type="button" id="resetZhFont" aria-label="恢复默认中文字体">恢复默认</button>
+    </div>
+    <div class="font-row">
+      <div>英文字体<small id="enFontStatus">默认字体</small></div>
+      <button type="button" id="uploadEnFont">导入英文字体</button>
+      <button type="button" id="resetEnFont" aria-label="恢复默认英文字体">恢复默认</button>
+    </div>
+    <input hidden id="fontFile" type="file" accept=".ttf,.otf,.woff,.woff2,.ttc">
+    <p>支持 TTF、OTF、WOFF、WOFF2、TTC，单个文件最大 30 MB。</p>
+    <p id="fontMessage" role="status"></p>
+    <div class="dialog-actions">
+      <button type="button" id="resetAllFonts">全部恢复默认</button>
+      <button type="button" id="fontClose">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog id="quarkAccountPanel" aria-labelledby="quarkAccountTitle">
+    <button type="button" id="quarkClose">关闭</button>
+    <h2 id="quarkAccountTitle">夸克网盘</h2>
+    <p id="quarkStatus" role="status">正在读取绑定状态…</p>
+    <button type="button" id="quarkWebLoginBtn" hidden>在浏览器登录夸克网盘</button>
+    <p id="quarkMessage" role="status"></p>
+    <details id="quarkManual">
+    <summary>手动绑定夸克网盘（Edge / Chrome）</summary>
+    <p>账号凭据仅使用本机 Windows 加密保存在当前用户目录，绝不随安装包、歌单备份或诊断文件共享。</p>
+    <ol>
+      <li>用 Edge 或 Chrome 打开 pan.quark.cn，登录夸克网盘。</li>
+      <li>按 F12 打开开发者工具，切换到“网络”面板，选择 Fetch/XHR 筛选，再按 F5 刷新网页。</li>
+      <li>点击任一发往 pan.quark.cn 或 drive-pc.quark.cn 的请求，在“标头”中的“请求标头”下找到 cookie，复制整行或仅复制值。请勿分享给他人。</li>
+      <li>粘贴到下方，点击“保存绑定”即可解锁 3 个夸克音源。系统会自动去除 Cookie: 前缀、外层成对引号和换行符。</li>
+    </ol>
+    <label for="quarkCookieInput">个人 Cookie</label>
+    <input id="quarkCookieInput" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="仅在绑定或更新时填写">
+    <div class="quark-actions">
+      <button type="button" id="quarkSave">保存绑定</button>
+    </div>
+    </details>
+    <div class="quark-actions">
+      <button type="button" id="quarkTest" disabled>测试连通</button>
+      <button type="button" id="quarkUnbind" disabled>解绑并清除</button>
+    </div>
+  </dialog>
+
+  <dialog id="diagnosticsPanel" aria-labelledby="diagnosticsTitle">
+    <form method="dialog"><button>关闭</button></form>
+    <h2 id="diagnosticsTitle">数据源自检</h2>
+    <dl class="diagnostic-components">
+      <dt>FFmpeg</dt><dd id="diagnosticsFfmpeg" aria-live="polite">未知</dd>
+      <dt>Node.js</dt><dd id="diagnosticsNode" aria-live="polite">未知</dd>
+      <dt>N_m3u8DL-RE</dt><dd id="diagnosticsNode-m3u8dl">未知</dd>
+      <dt>Bento4 · mp4decrypt</dt><dd id="diagnosticsNode-mp4decrypt">未知</dd>
+      <dt>amdecrypt</dt><dd id="diagnosticsNode-amdecrypt">未知</dd>
+    </dl>
+    <p>自检可用仅表示接口连通，不等同于任意单曲均可播放。</p>
+    <p>默认检查已选音源和三个榜单。音源按每批 8 个自动分批探测，不阻塞播放，可随时停止。</p>
+    <label class="diagnostic-scope"><input type="checkbox" id="diagnosticsCheckAll">检测全部可用音源</label>
+    <div class="diagnostic-actions">
+      <button id="startDiagnostics">开始自检</button>
+      <button id="stopDiagnostics" type="button" hidden>停止自检</button>
+      <button id="previewDiagnostics">预览脱敏诊断</button>
+      <button id="exportDiagnostics">导出诊断文件</button>
+    </div>
+    <p id="diagnosticNotice" role="status"></p>
+    <section id="diagnosticPreview" hidden>
+      <h3>脱敏诊断预览</h3>
+      <pre id="diagnosticText" tabindex="0"></pre>
+      <div class="diagnostic-actions">
+        <button id="confirmDiagnostics">确认导出</button>
+        <button id="cancelDiagnostics">取消</button>
+      </div>
+    </section>
+    <h3>在线音源</h3>
+    <ul id="diagnosticSources"></ul>
+    <h3>每日推荐</h3>
+    <ul id="diagnosticCharts"></ul>
+  </dialog>
+
+  <dialog id="versionInfoPanel" aria-labelledby="versionTitle">
+    <h2 id="versionTitle">版本信息</h2>
+    <dl>
+      <dt>桌面外壳</dt><dd id="shellVersion">未知</dd>
+      <dt>核心服务</dt><dd id="coreVersion">未知</dd>
+      <dt>数据模式</dt><dd id="dataModeStatus" aria-live="polite">未知</dd>
+      <dt>已加载界面</dt><dd id="uiVersion">未知</dd>
+      <dt>FFmpeg</dt><dd id="ffmpegStatus" aria-live="polite">未知</dd>
+      <dt>Node.js</dt><dd id="nodeStatus" aria-live="polite">未知</dd>
+      <dt>N_m3u8DL-RE</dt><dd id="nodeStatus-m3u8dl">未知</dd>
+      <dt>Bento4 · mp4decrypt</dt><dd id="nodeStatus-mp4decrypt">未知</dd>
+      <dt>amdecrypt</dt><dd id="nodeStatus-amdecrypt">未知</dd>
+      <dt>组合状态</dt><dd id="versionStatus" aria-live="polite">未知</dd>
+      <dt>项目作者</dt><dd id="projectAuthor"></dd>
+      <dt>开源地址</dt><dd id="projectRepo"></dd>
+    </dl>
+    <form method="dialog"><button type="submit">关闭</button></form>
+  </dialog>
+
+  <main class="content">
+  <div class="sourcebar">
+  <span class="sourcebar-label">音乐源</span>
+  <div class="chips" id="chips"></div>
+  <details class="source-menu" id="sourceMenu">
+    <summary>更多音源<span id="sourceCount"></span></summary>
+    <div class="source-menu-panel">
+      <label class="source-filter">筛选音源 <input id="sourceFilter" type="search" placeholder="输入平台名称"></label>
+      <details class="source-priority">
+        <summary>音源优先级</summary>
+        <ol id="sourcePriority"></ol>
+        <button type="button" id="resetPriority">恢复默认</button>
+        <button type="button" id="clearPreferences">清除全部单曲偏好</button>
+      </details>
+      <button type="button" class="playlist-option" id="secretEntry" hidden>✦ 隐藏音源</button>
+      <div id="sourceGroups"></div>
+      <p id="sourceEmpty" hidden>没有匹配的音源</p>
+    </div>
+  </details>
+  <span class="sourcebar-hint" id="searchStatus"></span>
+</div>
+
+<section class="browse-pane" id="dailyView" aria-labelledby="dailyTitle" hidden>
+    <div class="section-heading">
+      <h2 id="dailyTitle">每日推荐</h2>
+      <div class="playlist-header-actions">
+        <button class="playlist-action" type="button" id="dailyBlockedToggle" aria-expanded="false">已屏蔽 <small id="dailyBlockedCount" hidden></small></button>
+        <button class="playlist-action" type="button" id="dailyRefresh" hidden>补位刷新</button>
+        <button class="playlist-action" type="button" id="dailyQueue" hidden>加入队列</button>
+        <button class="playlist-action" type="button" id="dailyPlay" hidden>播放本榜</button>
+      </div>
+    </div>
+    <div class="daily-charts" role="group" aria-label="推荐榜单">
+      <button class="playlist-action" type="button" data-daily-chart="western" aria-pressed="false">欧美</button>
+      <button class="playlist-action" type="button" data-daily-chart="chinese" aria-pressed="false">华语</button>
+      <button class="playlist-action" type="button" data-daily-chart="global" aria-pressed="false">全球</button>
+    </div>
+    <div class="daily-status-bar">
+      <p class="daily-status" id="dailyStatus" role="status">选择一个榜单查看今日推荐。</p>
+      <button class="playlist-action" type="button" id="dailyRetry" hidden>重新获取榜单</button>
+    </div>
+    <div class="daily-undo-bar" id="dailyUndoBar" role="status" hidden>
+      <span id="dailyUndoText"></span>
+      <button class="playlist-action" type="button" id="dailyUndoBtn">撤销</button>
+      <button class="daily-undo-close" type="button" id="dailyUndoClose" aria-label="关闭提示">✕</button>
+    </div>
+    <section class="daily-blocked-panel" id="dailyBlockedPanel" aria-labelledby="dailyBlockedTitle" hidden>
+      <div class="daily-blocked-head">
+        <h3 id="dailyBlockedTitle">已屏蔽单曲</h3>
+        <div class="daily-blocked-actions">
+          <button class="playlist-action" type="button" id="dailyBlockedClear" hidden>清空屏蔽</button>
+          <button class="playlist-action" type="button" id="dailyBlockedClose">收起</button>
+        </div>
+      </div>
+      <p class="daily-blocked-empty" id="dailyBlockedEmpty">暂无已屏蔽的推荐单曲。</p>
+      <ul class="daily-blocked-list" id="dailyBlockedList"></ul>
+    </section>
+    <ol class="results" id="dailyTracks"></ol>
+</section>
+
+<section class="browse-pane" id="homeView" aria-labelledby="homeTitle">
+  <div class="section-heading">
+    <h2 id="homeTitle">自建歌单</h2>
+    <div class="playlist-header-actions">
+      <button class="playlist-action" type="button" id="importPlaylist" disabled>导入歌单</button>
+      <button class="playlist-action" type="button" id="openBackup" disabled>备份与恢复</button>
+      <button class="playlist-action accent-action" type="button" id="createPlaylist" disabled>＋ 新建歌单</button>
+    </div>
+  </div>
+  <p class="library-empty" id="playlistStatus" role="status" hidden></p>
+  <div class="playlist-grid" id="playlistGrid"></div>
+  <aside id="homeProjectCard" class="project-card" aria-labelledby="homeProjectName">
+    <div class="project-details">
+      <div class="project-heading">
+        <strong id="homeProjectName"></strong>
+        <span class="project-badge" id="homeProjectLicense"></span>
+      </div>
+      <div><span id="homeProjectAuthor"></span> · <span id="homeProjectCredit"></span></div>
+      <div id="homeProjectRepo"></div>
+    </div>
+    <button type="button" id="copyProjectRepoBtn" aria-live="polite"></button>
+  </aside>
+</section>
+
+<section class="browse-pane" id="libraryView" aria-labelledby="libraryTitle" hidden>
+  <div class="library-header">
+    <button class="library-back" id="libraryBack" type="button" hidden>← 自建歌单</button>
+    <div class="section-heading">
+      <h2 id="libraryTitle"></h2>
+      <div class="playlist-header-actions" id="playlistHeaderActions" hidden>
+        <button class="playlist-action" type="button" id="editPlaylist">编辑歌单</button>
+        <button class="playlist-action danger-action" type="button" id="deletePlaylist">删除歌单</button>
+      </div>
+      <button class="playlist-action danger-action" type="button" id="clearRecent" hidden>清空记录</button>
+      <div class="playlist-header-actions" id="localActions" hidden>
+        <button class="playlist-action" type="button" id="chooseLocalFolder">添加文件夹</button>
+        <button class="playlist-action accent-action" type="button" id="chooseLocalFiles">添加文件</button>
+      </div>
+    </div>
+  </div>
+  <p class="library-empty" id="playlistImportNotice" hidden></p>
+  <p class="library-empty" id="localLibraryStatus" role="status" hidden></p>
+  <p class="library-empty" id="libraryEmpty" hidden></p>
+  <ol class="library-tracks" id="libraryTracks"></ol>
+</section>
+
+<section class="results-wrap" id="searchView" aria-label="搜索结果" hidden>
+  <div id="searchBatchBar">
+    <button type="button" id="searchSelectToggle" aria-pressed="false">多选</button>
+    <button type="button" id="searchOriginalToggle" aria-pressed="true" title="开启后优先置顶原唱/原版，多个原唱按小体积优先">原唱置顶 · 已开</button>
+    <div id="searchBatchActions" hidden>
+      <button type="button" id="searchSelectAll">全选当前结果</button>
+      <span id="searchSelectedCount" aria-live="polite">已选 0 首</span>
+      <button type="button" id="batchFavoriteBtn">批量喜欢</button>
+      <button type="button" id="batchCollectBtn">收藏到歌单</button>
+      <button type="button" id="batchPlayNextBtn">下一首播放</button>
+      <button type="button" id="batchQueueAddBtn">加入队列</button>
+      <button type="button" id="searchSelectExit">退出多选</button>
+    </div>
+  </div>
+  <div class="results-head" id="resultsHead" hidden>
+    <span class="col col-cover"></span>
+    <span class="col col-title">曲目</span>
+    <span class="col col-album">专辑</span>
+    <span class="col col-dur">时长</span>
+    <span class="col col-size">大小</span>
+    <span class="col col-src">来源</span>
+    <span class="col col-act"></span>
+  </div>
+  <ul class="results" id="results"></ul>
+
+  <div class="placeholder" id="placeholder">
+    <div class="placeholder-viz">
+      <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+    </div>
+    <h2>从一句歌词开始</h2>
+    <p>输入关键词，结果会随搜索逐条浮现 —— 不必等待整页加载。</p>
+  </div>
+</section>
+  </main>
+</div>
+
+<input id="localFilesInput" type="file" multiple hidden>
+<input id="localFolderInput" type="file" webkitdirectory multiple hidden>
+<div id="localDropIndicator" class="local-drop-indicator" aria-hidden="true" hidden>将音频文件或文件夹拖到这里</div>
+
+<dialog class="playlist-dialog" id="libraryBackupDialog" aria-labelledby="libraryBackupTitle">
+  <h2 id="libraryBackupTitle">备份与恢复</h2>
+  <section class="backup-summary">
+    <h3>本机导出清单</h3>
+    <p id="backupExportSummary"></p>
+    <small>不包含夸克网盘凭据、最近播放与在线音频缓存。</small>
+  </section>
+  <section class="backup-summary" id="backupRestorePreview" hidden>
+    <h3>恢复预览</h3>
+    <p id="backupRestoreDetails" aria-live="polite"></p>
+    <small>确认后合并喜欢和个人偏好，保留本机已有设置。</small>
+    <div class="dialog-actions">
+      <button type="button" class="playlist-action" id="cancelRestoreLibrary">取消</button>
+      <button type="button" class="playlist-action accent-action" id="confirmRestoreLibrary">确认恢复</button>
+    </div>
+  </section>
+  <p class="playlist-import-status" id="libraryBackupStatus" role="status" hidden></p>
+  <input type="file" id="restoreLibraryFile" accept=".zip,application/zip" hidden>
+  <div class="dialog-actions">
+    <button type="button" class="playlist-action" data-close-dialog>关闭</button>
+    <button type="button" class="playlist-action" id="restoreLibrary">从备份恢复</button>
+    <button type="button" class="playlist-action accent-action" id="exportLibrary">导出 ZIP 备份</button>
+  </div>
+</dialog>
+
+<dialog class="playlist-dialog" id="playlistEditor" aria-labelledby="playlistEditorTitle">
+  <form id="playlistForm">
+    <h2 id="playlistEditorTitle"></h2>
+    <label>歌单名<input id="playlistName" name="name" type="text" required maxlength="60" autocomplete="off"></label>
+    <label>封面<input id="playlistImage" name="cover" type="file" accept="image/*"></label>
+    <p class="dialog-error" id="playlistError" role="status" hidden></p>
+    <div class="dialog-actions">
+      <button class="playlist-action" type="button" data-close-dialog>取消</button>
+      <button class="playlist-action accent-action" type="submit" id="savePlaylist">保存歌单</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="playlist-dialog" id="playlistImportDialog" aria-labelledby="playlistImportTitle">
+  <form id="playlistImportForm">
+    <h2 id="playlistImportTitle">导入歌单</h2>
+    <label>网易云、QQ、酷狗、汽水、酷我或咪咕音乐的公开歌单链接
+      <input id="playlistImportLink" type="text" placeholder="粘贴歌单链接或分享文字" required maxlength="4096" autocomplete="off">
+    </label>
+    <p class="playlist-import-status" id="playlistImportStatus" role="status" hidden></p>
+    <div class="dialog-actions">
+      <button class="playlist-action" type="button" data-close-dialog>取消</button>
+      <button class="playlist-action accent-action" type="submit" id="submitPlaylistImport">导入</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="playlist-dialog" id="clearRecentDialog" aria-labelledby="clearRecentTitle">
+  <h2 id="clearRecentTitle">清空最近播放？</h2>
+  <div class="dialog-actions">
+    <button class="playlist-action" type="button" data-close-dialog autofocus>取消</button>
+    <button class="playlist-action danger-action" type="button" id="confirmClearRecent">清空记录</button>
+  </div>
+</dialog>
+
+<dialog class="playlist-dialog" id="playlistDeleteDialog" aria-labelledby="playlistDeleteTitle" aria-describedby="playlistDeleteMessage">
+  <h2 id="playlistDeleteTitle">删除歌单</h2>
+  <p class="picker-track" id="playlistDeleteMessage"></p>
+  <p class="dialog-error" id="playlistDeleteError" role="status" hidden></p>
+  <div class="dialog-actions">
+    <button class="playlist-action" type="button" data-close-dialog autofocus>取消</button>
+    <button class="playlist-action danger-action" type="button" id="confirmPlaylistDelete">确认删除</button>
+  </div>
+</dialog>
+
+<dialog class="playlist-dialog" id="playlistPicker" aria-labelledby="playlistPickerTitle">
+  <h2 id="playlistPickerTitle">收藏到歌单</h2>
+  <p class="picker-track" id="pickerTrack"></p>
+  <div class="playlist-options" id="playlistOptions"></div>
+  <div class="dialog-actions">
+    <button class="playlist-action" type="button" data-close-dialog>取消</button>
+    <button class="playlist-action accent-action" type="button" id="newPlaylistFromPicker">＋ 新建歌单</button>
+  </div>
+</dialog>
+
+<dialog class="playlist-dialog" id="secretPanel">
+  <h2>✦ 已解锁隐藏音源</h2>
+  <p>在「更多音源」的「✦ 隐藏音源」中可单独开关洛雪脚本。无需启用其他音乐平台。</p>
+  <p class="picker-track">搜索时自动查询曲目信息，由所选脚本解析播放地址。部分歌曲可能不可用。</p>
+  <div class="dialog-actions"><button class="playlist-action" id="onlyLX" type="button">仅使用隐藏音源</button><button class="playlist-action" type="button" data-close-dialog autofocus>保留当前选择</button></div>
+</dialog>
+<dialog class="playlist-dialog" id="recordingSources" aria-labelledby="recordingSourcesTitle" aria-describedby="recordingSourcesTrack">
+  <h2 id="recordingSourcesTitle">选择播放音源</h2>
+  <p class="picker-track" id="recordingSourcesTrack"></p>
+  <div class="playlist-options" id="recordingSourceOptions"></div>
+  <div class="dialog-actions">
+    <button class="playlist-action" type="button" data-close-dialog autofocus>取消</button>
+  </div>
+</dialog>
+
+<!-- Lyrics panel -->
+<aside class="lyrics-panel" id="lyricsPanel">
+  <div class="lyrics-head">
+    <span>歌词</span>
+    <div class="lyrics-actions">
+      <button id="desktopLyricsToggle" class="desktop-lyrics-toggle" type="button" aria-pressed="false" hidden>桌面歌词</button>
+      <button id="desktopLyricsLock" class="desktop-lyrics-toggle" type="button" aria-pressed="false" title="锁定后鼠标可以点击浮层下方的窗口" hidden>锁定</button>
+      <button id="desktopLyricsReset" class="desktop-lyrics-toggle" type="button" hidden>重置位置</button>
+      <button id="lyricsExpandToggle" class="desktop-lyrics-toggle" type="button" aria-pressed="false" title="切换宽屏歌词">宽屏</button>
+      <button id="lyricsClose" aria-label="关闭歌词">✕</button>
+    </div>
+  </div>
+  <div class="lyrics-scroll" id="lyricsScroll"></div>
+</aside>
+
+<!-- Downloads drawer -->
+<aside class="dl-drawer" id="dlDrawer">
+  <div class="dl-head">
+    <span>下载</span>
+    <button id="dlClose" aria-label="关闭下载面板">✕</button>
+  </div>
+  <ul class="dl-list" id="dlList"></ul>
+</aside>
+
+<aside class="comments-panel" id="commentsPanel" aria-labelledby="commentsTitle" inert>
+  <div class="queue-head">
+    <div>
+      <h2 id="commentsTitle">网易云评论</h2>
+      <p id="commentsMeta"></p>
+    </div>
+    <button id="commentsClose" type="button" aria-label="关闭评论">✕</button>
+  </div>
+  <div id="commentsScroll" tabindex="0">
+    <div id="commentsList"></div>
+    <p id="commentsStatus" role="status"></p>
+    <button id="commentsMore" type="button" hidden>加载更多</button>
+  </div>
+</aside>
+
+<aside class="queue-panel" id="queuePanel" aria-labelledby="queueTitle" inert>
+  <div class="queue-head">
+    <h2 id="queueTitle">播放队列 <span id="queueCount"></span></h2>
+    <button id="queueClose" type="button" aria-label="关闭播放队列">✕</button>
+  </div>
+  <p class="queue-preload-status" id="queuePreloadStatus"></p>
+  <label class="queue-option">播放 / 暂停 / 切歌淡化
+    <select id="transportFade">
+      <option value="0">关闭</option>
+      <option value="0.5">0.5 秒</option>
+      <option value="0.75" selected>0.75 秒</option>
+      <option value="1">1 秒</option>
+      <option value="1.5">1.5 秒</option>
+      <option value="2">2 秒</option>
+    </select>
+  </label>
+  <label class="queue-option loudness-option">音量均衡（响度归一化）
+    <input id="loudnessNormToggle" type="checkbox" aria-describedby="loudnessNormStatus">
+  </label>
+  <p id="loudnessNormStatus" role="status">已关闭 · 保持原始音量</p>
+  <section class="audio-cache" aria-label="音频缓存设置">
+    <label class="queue-option">退出后保留缓存（持久化）
+      <input id="persistentCacheToggle" type="checkbox" disabled>
+    </label>
+    <p>仅复用在线音频，不保存队列或续播进度</p>
+    <label class="queue-option">预缓存容量上限
+      <select id="persistentCacheLimit">
+        <option value="256">256 MB</option>
+        <option value="512" selected>512 MB</option>
+        <option value="1024">1 GB</option>
+        <option value="2048">2 GB</option>
+      </select>
+    </label>
+    <p id="persistentCacheStatus" role="status">退出时自动清理</p>
+    <button id="clearAudioCacheBtn" type="button" disabled>一键清理缓存</button>
+  </section>
+  <p class="queue-empty" id="queueEmpty">播放或添加歌曲后，队列会显示在这里。</p>
+  <ol class="queue-tracks" id="queueTracks"></ol>
+</aside>
+
+<!-- Now playing bar -->
+<footer class="player" id="player" data-empty="true">
+  <div class="np-meta">
+    <div class="np-cover" id="npCover"><div class="np-cover-fallback">♪</div></div>
+    <div class="np-text">
+      <div class="np-title" id="npTitle">未在播放</div>
+      <div class="np-artist" id="npArtist">选择一首歌开始</div>
+    </div>
+    <button class="np-lyric-btn" id="lyricsToggle" title="歌词">词</button>
+    <button type="button" id="desktopLyricsQuickUnlock" hidden>解锁桌面歌词</button>
+    <button class="np-lyric-btn favorite-button" id="nowFavorite" type="button" aria-label="喜欢" title="喜欢" hidden></button>
+    <button class="np-lyric-btn collect-button" id="nowCollect" type="button" aria-label="收藏到歌单" title="收藏到歌单" hidden></button>
+    <button class="np-lyric-btn" id="nowComments" type="button" title="网易云评论" aria-label="网易云评论" aria-controls="commentsPanel" aria-expanded="false" hidden>评</button>
+  </div>
+
+  <div class="np-center">
+    <div class="transport">
+      <button id="playMode" class="t-btn play-mode" type="button" value="order" aria-label="播放模式：顺序播放" title="顺序播放 · 点击切换">
+        <svg data-mode="order" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h10M5 18h7m3.5-3.5 4 3.5-4 3.5"/></svg>
+        <svg data-mode="repeat" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M20 8a5 5 0 0 0-5-4H8a4 4 0 0 0-4 4v2m16-6v4h-4M4 16a5 5 0 0 0 5 4h7a4 4 0 0 0 4-4v-2M4 20v-4h4"/></svg>
+        <svg data-mode="single" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M20 8a5 5 0 0 0-5-4H8a4 4 0 0 0-4 4v2m16-6v4h-4M4 16a5 5 0 0 0 5 4h7a4 4 0 0 0 4-4v-2M4 20v-4h4m2.5-5.5 1.5-1.5v6"/></svg>
+        <svg data-mode="shuffle" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M4 6h1.5c5.5 0 7 12 12 12H20M4 18h1.5c5.5 0 7-12 12-12H20m-3-3 3 3-3 3m0 6 3 3-3 3"/></svg>
+      </button>
+      <button id="prevBtn" class="t-btn" aria-label="上一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 5v14M19 5L9 12l10 7z" fill="currentColor"/></svg></button>
+      <button id="playBtn" class="t-btn play" aria-label="播放/暂停">
+        <svg class="ic-play" viewBox="0 0 24 24" width="22" height="22"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
+        <svg class="ic-pause" viewBox="0 0 24 24" width="22" height="22" hidden><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>
+      </button>
+      <button id="nextBtn" class="t-btn" aria-label="下一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M17 5v14M5 5l10 7L5 19z" fill="currentColor"/></svg></button>
+      <button id="queueToggle" class="t-btn queue-toggle" type="button" aria-label="播放队列" title="播放队列" aria-controls="queuePanel" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h15M4 12h11m-11 5h7m5-3 4 3-4 3z"/></svg>
+      </button>
+    </div>
+    <div class="seek">
+      <span class="time" id="curTime">0:00</span>
+      <div class="seek-track" id="seekTrack"><div class="seek-fill" id="seekFill"></div><div class="seek-knob" id="seekKnob"></div></div>
+      <span class="time" id="durTime">0:00</span>
+    </div>
+  </div>
+
+  <div class="np-right">
+    <canvas class="viz" id="viz" width="220" height="44"></canvas>
+    <div class="vol">
+      <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 5V4L8 9H4z" fill="currentColor"/></svg>
+      <div class="vol-track" id="volTrack"><div class="vol-fill" id="volFill"></div></div>
+    </div>
+  </div>
+</footer>
+
+<audio id="audio" crossorigin="anonymous"></audio>
+<div class="toast" id="toast"></div>
+<script src="/static/playlists.js"></script>
+<script src="/static/library.js"></script>
+<script src="/static/lyrics.js"></script>
+<script src="/static/recordings.js"></script>
+<script src="/static/local-library.js"></script>
+<script src="/static/library-backup.js"></script>
+<script src="/static/recommendations.js"></script>
+<script src="/static/app.js"></script>
+<script src="/static/comments.js"></script>
+<script src="/static/fonts.js"></script>
+</body>
+</html>

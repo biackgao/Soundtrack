@@ -1,0 +1,6 @@
+musicdl==2.14.2
+flask>=3.0.0
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+certifi>=2024.0.0
+ytmusicapi>=1.10.0

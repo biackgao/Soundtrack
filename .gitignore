@@ -1,0 +1,51 @@
+# Python virtualenvs & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+
+# User runtime data, caches, downloads & secrets (NEVER commit)
+data/
+local-library/
+LocalLibrary/
+audio-cache/
+AudioCache/
+downloads/
+Downloads/
+fonts/
+Fonts/
+Secrets/
+Temp/
+WebView2/
+musicdl_outputs/
+quark-auth.json
+netease-imported-ids.json
+portable-data.flag
+*.sqlite3
+*.sqlite3-journal
+
+# Large third-party binaries & upstream vendored code
+tools/
+source/
+soundtrack-runtime/
+soundtrack-installer/
+soundtrack-desktop-build/
+*.exe
+*.dll
+*.zip
+*.7z
+*.whl
+*.lnk
+
+# Third-party script bundles & local agent scratch dirs
+lx_sources.json
+soundtrack_lx.py
+三体工作区/
+.vscode/
+.idea/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

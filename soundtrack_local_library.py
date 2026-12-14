@@ -7,8 +7,10 @@ import re
 import sqlite3
 from tempfile import NamedTemporaryFile
 
-from flask import abort, jsonify, request, send_file
+from flask import Response, abort, jsonify, request, send_file
 from tinytag import TinyTag, TinyTagException
+from soundtrack_acoustic import AcousticIndex, radio_tracks, similar_tracks
+from soundtrack_local_meta import LocalMetaCache
 
 
 AUDIO_TYPES = {'.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.wav': 'audio/wav', '.m4a': 'audio/mp4',
@@ -37,12 +39,14 @@ def copy_audio(source, destination):
 
 
 class LocalLibrary:
-    def __init__(self, directory, download_dir):
+    def __init__(self, directory, download_dir, ffmpeg_path=None):
         self.directory = directory
         self.downloads = download_dir.resolve()
         self.media = directory / 'audio'
         self.media.mkdir(parents=True, exist_ok=True)
         self.database = directory / 'library.sqlite3'
+        self.acoustic = AcousticIndex(directory, ffmpeg_path)
+        self.meta_cache = LocalMetaCache(directory)
         with closing(self.connect()) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS tracks (id TEXT PRIMARY KEY, payload TEXT NOT NULL, download_path TEXT)')
 
@@ -133,6 +137,16 @@ class LocalLibrary:
         existing = self.get(track_id)
         return existing[0] if existing else self.put(self.metadata(path, path.name, track_id, True), relative)
 
+    def acoustic_files(self):
+        # Use the current catalog without rewalking Downloads on status requests.
+        with closing(self.connect()) as db:
+            for key, payload, download in db.execute('SELECT id, payload, download_path FROM tracks'):
+                track = json.loads(payload)
+                if LOCAL_ID.fullmatch(key) and track.get('local_id') == key:
+                    path = self.file_for(track, download)
+                    if path:
+                        yield track, path
+
     def list_tracks(self):
         for base, folders, files in os.walk(self.downloads, followlinks=False):
             folders[:] = [name for name in folders if not ((Path(base) / name).is_symlink() or (Path(base) / name).is_junction())]
@@ -148,8 +162,62 @@ class LocalLibrary:
         return sorted(tracks, key=lambda track: (track['song_name'].casefold(), track['singers'].casefold()))
 
 
-def configure_local_library(player, directory):
-    library = LocalLibrary(directory, Path(player.DOWNLOAD_DIR))
+def configure_local_library(player, directory, ffmpeg_path=None):
+    library = LocalLibrary(directory, Path(player.DOWNLOAD_DIR),
+                           ffmpeg_path or getattr(player, 'ffmpeg_path', None))
+    acoustic = library.acoustic
+
+    @player.app.after_request
+    def acoustic_cache(response):
+        if request.path.startswith(('/api/local/acoustic/', '/api/local/similar/')):
+            response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    def acoustic_post():
+        local_request()
+        if request.headers.get('Origin') != request.host_url.rstrip('/'):
+            abort(403)
+
+    def unavailable():
+        return jsonify(error='暂时找不到内置 FFmpeg，请检查 tools 目录中的 ffmpeg.exe。'), 503
+
+    @player.app.get('/api/local/acoustic/status')
+    def acoustic_status():
+        local_request()
+        return jsonify(acoustic.status(library))
+
+    @player.app.post('/api/local/acoustic/scan')
+    def acoustic_scan():
+        acoustic_post()
+        if not acoustic.available:
+            return unavailable()
+        acoustic.start_scan(library)
+        return jsonify(acoustic.status(library))
+
+    @player.app.get('/api/local/similar/<track_id>')
+    def acoustic_similar(track_id):
+        local_request()
+        limit = request.args.get('limit', type=int) if 'limit' in request.args else 10
+        if not LOCAL_ID.fullmatch(track_id) or limit is None or limit < 1:
+            return jsonify(error='曲目标识或数量不正确。'), 400
+        entry = library.get(track_id)
+        if not entry or not library.file_for(*entry):
+            return jsonify(error='这首歌已不在本地音乐中。'), 404
+        if not acoustic.available:
+            return unavailable()
+        return jsonify(tracks=similar_tracks(track_id, library, min(limit, 10)))
+
+    @player.app.post('/api/local/acoustic/radio')
+    def acoustic_radio():
+        acoustic_post()
+        body = request.get_json(silent=True)
+        seeds = body.get('seed_ids') if isinstance(body, dict) else None
+        if (not isinstance(seeds, list) or len(seeds) > 100 or
+                any(not isinstance(key, str) or not LOCAL_ID.fullmatch(key) for key in seeds)):
+            return jsonify(error='请提供最多 100 个有效的本地曲目标识。'), 400
+        if not acoustic.available:
+            return unavailable()
+        return jsonify(tracks=radio_tracks(seeds, library))
 
     @player.app.get('/api/local/tracks')
     def local_tracks():
@@ -175,6 +243,46 @@ def configure_local_library(player, directory):
         completed = player._get_dl(download_id)
         track = library.index_download(completed['path']) if completed.get('status') == 'done' and completed.get('path') else None
         return jsonify(track) if track else (jsonify(error='下载文件暂不可用。'), 404)
+
+    @player.app.get('/api/local/waveform/<track_id>')
+    def local_track_waveform(track_id):
+        local_request()
+        if not LOCAL_ID.fullmatch(track_id):
+            abort(400)
+        peaks = acoustic.waveform(track_id, library, bins=64)
+        if not peaks:
+            abort(404)
+        resp = jsonify(peaks=peaks)
+        resp.headers['Cache-Control'] = 'private, max-age=3600'
+        return resp
+
+    @player.app.get('/api/local/meta/<track_id>')
+    def local_track_meta(track_id):
+        local_request()
+        if not LOCAL_ID.fullmatch(track_id):
+            abort(400)
+        result = library.meta_cache.resolve(track_id, library)
+        if result is None:
+            abort(404)
+        resp = jsonify(result)
+        resp.headers['Cache-Control'] = 'no-store'
+        return resp
+
+    @player.app.get('/api/local/cover/<track_id>')
+    def local_track_cover(track_id):
+        local_request()
+        if not LOCAL_ID.fullmatch(track_id):
+            abort(400)
+        mime, blob = library.meta_cache.get_cover(track_id)
+        if not blob:
+            library.meta_cache.resolve(track_id, library)
+            mime, blob = library.meta_cache.get_cover(track_id)
+        if not blob or not mime:
+            abort(404)
+        return Response(blob, mimetype=mime, headers={
+            'Cache-Control': 'private, max-age=3600',
+            'X-Content-Type-Options': 'nosniff'
+        })
 
     @player.app.get('/api/local/audio/<track_id>')
     def local_audio(track_id):

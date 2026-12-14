@@ -231,15 +231,30 @@ function recordingArtists(t) {
   return recordingText(t.singers).split(/\s*(?:[,，、;/＆&]|\bfeat(?:uring)?\.?)\s*/u)
     .map(matchArtist).filter(a => a && a !== '未知艺人');
 }
+const hardTitleVariants = [
+  /\b(?:live|concert)\b|现场|演唱会|ライブ|生放送/u, /\bremix\b|混音/u,
+  /伴奏|\b(?:instrumental|karaoke)\b/u, /加速|\bsped[ -]?up\b/u, /降速|\bslowed\b/u,
+  /\b(?:acoustic|unplugged)\b|不插电/u, /清唱/u, /\bdemo\b/u
+];
+function stripSoftTitle(name) {
+  let title = (name || '').normalize('NFKC').trim();
+  while (title) {
+    const suffix = /(?:[-–—]\s*)?[(\[【]([^()[\]【】]+)[)\]】]$|[-–—]([^()[\]【】–—-]+)$/u.exec(title);
+    if (!suffix || !suffix.index) break;
+    const label = foldHan(recordingText(suffix[1] || suffix[2]));
+    if (hardTitleVariants.some(re => re.test(label))) break;
+    if (!/^(?:原创版?|原唱版?|翻唱版?|cover\b.*|(?:原唱|翻唱)[: ].+|(?:\d{4}\s*)?(?:重制|重录|remaster\w*|re-?recorded).*)$/u.test(label) &&
+        !/^(?:(?:电视剧|电影|影视|网剧|动画|动漫|《).*)?(?:插曲|主题曲|片尾曲|片头曲|ost)$/u.test(label)) break;
+    title = title.slice(0, suffix.index).trimEnd();
+  }
+  return title;
+}
 function matchTitle(t) {
-  return matchText(recordingText(t.song_name).replace(/\s*[(\[](?:feat\.?|featuring|official (?:audio|video))\s*[^)\]]*[)\]]/gu,''));
+  return matchText(recordingText(stripSoftTitle(t.song_name)).replace(/\s*[(\[](?:feat\.?|featuring|official (?:audio|video))\s*[^)\]]*[)\]]/gu,''));
 }
 function variantTags(t) {
-  const text = foldHan(recordingText([t.song_name,t.recording_note,t.album].filter(Boolean).join(' ')));
-  return [/\b(?:live|concert)\b|现场|演唱会|ライブ/u, /\bremix\b|混音/u, /\bcover\b|翻唱/u,
-    /伴奏|\b(?:instrumental|karaoke)\b/u, /加速版|降速版|\b(?:sped up|slowed)\b/u,
-    /\bacoustic\b|\bunplugged\b|不插电/u, /重制|重录|\b(?:remaster\w*|re.recorded)\b/u,
-    /清唱|\bdemo\b/u].map(re=>Number(re.test(text))).join('');
+  const text = foldHan(recordingText([stripSoftTitle(t.song_name),t.recording_note,t.album].filter(Boolean).join(' ')));
+  return hardTitleVariants.map(re=>Number(re.test(text))).join('');
 }
 function matchKey(t) {
   const {artists:[artist],title,tags}=matchProfile(t);

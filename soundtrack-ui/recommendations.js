@@ -4,6 +4,70 @@ const DAILY_DISMISSED_KEY = 'soundtrack.daily.dismissed';
 const DAILY_BLOCKED_KEY = 'soundtrack.daily.blocked';
 const DAILY_PREFS_VERSION = 1;
 const DAILY_LIMIT = 10;
+const PERSONAL_MODE_KEY = 'soundtrack.daily.explore';
+const PERSONAL_SIGNALS_KEY = 'soundtrack.daily.signals';
+let personalMode = readDailyPrefsStorage(PERSONAL_MODE_KEY);
+if (!['familiar', 'balanced', 'discover'].includes(personalMode)) personalMode = 'balanced';
+
+function personalTrack(item) {
+  const track = item?.track || item;
+  const clean = value => Array.from(String(value || '').replace(/[\p{C}\p{Z}]/gu, ' ').trim()).slice(0, 160).join('');
+  const id = value => /^\d{1,20}$/.test(value) ? String(value) : '';
+  return {
+    song_name: clean(track?.song_name || track?.title),
+    singers: clean(track?.singers || track?.artist),
+    qq_song_id: id(track?.qq_song_id),
+    netease_id: id(track?.netease_id)
+  };
+}
+
+function recordPersonalSignal(kind, track) {
+  const saved = readDailyPrefsStorage(PERSONAL_SIGNALS_KEY);
+  const signals = Array.isArray(saved) ? saved : [];
+  signals.unshift({ kind, track: personalTrack(track) });
+  writeDailyPrefsStorage(PERSONAL_SIGNALS_KEY, signals.slice(0, 300));
+}
+
+function personalPayload(previous) {
+  const values = list => list instanceof Map || list instanceof Set ? [...list.values()] : Object.values(list || {});
+  const compact = (items, limit) => values(items).slice(0, limit).map(personalTrack)
+    .filter(t => t.song_name && t.singers);
+  const records = typeof playlistRecords === 'function' ? playlistRecords() :
+    typeof playlistRecords === 'undefined' ? libraryData.playlists : playlistRecords;
+  const entries = records instanceof Map ? [...records] : Object.entries(records || {});
+  const playlists = [];
+  let remaining = 600;
+  for (const [key, record] of entries) {
+    if (!remaining || playlists.length === 80) break;
+    const id = String(record?.id || record?.playlist_id || record?.key || key);
+    if (id.startsWith('starter-') || key.toString().startsWith('starter-')) continue;
+    const tracks = compact(record?.tracks || record?.items || record?.songs ||
+      (Array.isArray(record) ? record : libraryData.playlists?.[id] || libraryData[id]), Math.min(200, remaining));
+    if (tracks.length) playlists.push({ id: String(playlists.length), tracks });
+    remaining -= tracks.length;
+  }
+  const signals = values(readDailyPrefsStorage(PERSONAL_SIGNALS_KEY));
+  return {
+    explore_mode: personalMode, playlists,
+    likes: compact(libraryData.likes, 300), recent: compact(libraryData.recent, 200),
+    local: compact(libraryData.local, 300), blocked: compact(dailyBlocked.items.slice(-500), 500),
+    dismissed: compact(dailyDismissed.items.slice(-200), 200),
+    completed: compact(signals.filter(s => s?.kind === 'completed'), 150),
+    skipped: compact(signals.filter(s => s?.kind === 'skipped'), 150),
+    previous: compact(previous, DAILY_LIMIT)
+  };
+}
+
+function updatePersonalControls(loading = false, summary = '') {
+  const bar = $('#dailyPersonal');
+  bar.hidden = selectedDailyChart !== 'personal';
+  if (bar.hidden) return;
+  $('#dailyProfile').textContent = summary;
+  for (const button of bar.querySelectorAll('button')) {
+    button.disabled = loading;
+    if (button.dataset.explore) button.setAttribute('aria-pressed', String(button.dataset.explore === personalMode));
+  }
+}
 
 const dailyChartButtons = document.querySelectorAll('[data-daily-chart]');
 const heardIds = new Map();
@@ -195,11 +259,19 @@ function compareDailyRank(first, second) {
 }
 
 function backfillDailyTracks(chart, existingTracks, day) {
+  const counts = new Map();
   const results = [];
   const identities = [];
   const addIfUnique = track => {
     const identity = recommendationIdentity(track);
     if (identities.some(other => sameRecommendationIdentity(identity, other))) return false;
+    if (chart?.explore_mode) {
+      const artists = new Set(track.singers.normalize('NFKC').toLowerCase()
+        .split(/[,、/&;]|\s+(?:feat\.?|featuring|with)\s+/)
+        .map(name => name.replace(/[^\p{L}\p{N}]/gu, '')).filter(Boolean));
+      if ([...artists].some(name => counts.get(name) >= 2)) return false;
+      artists.forEach(name => counts.set(name, (counts.get(name) || 0) + 1));
+    }
     identities.push(identity);
     results.push(track);
     return true;
@@ -214,7 +286,7 @@ function backfillDailyTracks(chart, existingTracks, day) {
   if (results.length < DAILY_LIMIT) {
     const candidates = [...(chart?.tracks || [])].sort(compareDailyRank);
     for (const track of candidates) {
-      if (isRecommendationHeard(track, day) || isRecommendationHidden(track, day)) continue;
+      if (isRecommendationHeard(track, chart?.explore_mode ? undefined : day) || isRecommendationHidden(track, day)) continue;
       addIfUnique(track);
       if (results.length >= DAILY_LIMIT) break;
     }
@@ -289,7 +361,8 @@ function syncDailyTracksWithPreferences(daily, day) {
 async function readDailyChart(category, day, retry) {
   const db = await dailyStorage;
   const saved = await dailyTransaction(db, 'daily', 'readonly', store => store.get(category));
-  const sameDay = saved?.day === day;
+  const personal = category === 'personal';
+  const sameDay = saved?.day === day && (!personal || (!retry && saved.chart.explore_mode === personalMode));
   const upgrade = sameDay && !saved.stale && category !== 'global' &&
     !saved.metadataChecked && !saved.chart.metadata_version;
   if (sameDay && (!retry || !saved.stale) && !upgrade) {
@@ -305,7 +378,12 @@ async function readDailyChart(category, day, retry) {
   let fetchedAt = saved?.fetchedAt || '';
   let staleReason = '';
   try {
-    const response = await fetch(`/api/recommendations/chart/${category}`, { signal: AbortSignal.timeout(upgrade ? 6500 : 24000) });
+    if (personal && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') throw new Error('仅限本机生成推荐');
+    const response = personal ? await fetch('/api/recommendations/personal', {
+      method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(personalPayload(retry ? saved?.tracks : [])), signal: AbortSignal.timeout(16000)
+    }) : await fetch(`/api/recommendations/chart/${category}`, { signal: AbortSignal.timeout(upgrade ? 6500 : 24000) });
     if (!response.ok) throw new Error('无法获取榜单');
     chart = await response.json();
     fetchedAt = new Date().toISOString();
@@ -585,6 +663,7 @@ function buildDailyStatusText(daily) {
 }
 
 function renderDailyChart(daily) {
+  updatePersonalControls(false, daily.chart.profile_summary);
   const tracks = daily.tracks || [];
   const statusEl = $('#dailyStatus');
   statusEl.textContent = buildDailyStatusText(daily);
@@ -617,6 +696,12 @@ function renderDailyChart(daily) {
       download: button => downloadDailyTrack(track, button)
     });
     if (selectedDailyChart === 'western' || selectedDailyChart === 'global') addDailyYouTubeLink(row, track);
+    if (selectedDailyChart === 'personal' && track.reason) {
+      const badge = document.createElement('span');
+      badge.className = 'daily-reason';
+      badge.textContent = track.reason;
+      ensureDailyTrackDetail(row).append(badge);
+    }
     addDailyFeedbackActions(row, track);
     const key = JSON.stringify([track.song_name, track.singers, track.album, track.duration, track.qq_song_id]);
     dailyRows.set(key, { track, row });
@@ -799,6 +884,7 @@ async function showDailyChart(category, retry = false) {
   stopDailyScout();
   const selection = ++dailySelection;
   selectedDailyChart = category;
+  updatePersonalControls(true);
   displayedDaily = null;
   dailyRows.clear();
   dailyChartButtons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.dailyChart === category)));
@@ -813,9 +899,11 @@ async function showDailyChart(category, retry = false) {
   const day = dailyLocalDate();
   dailySelectionDate = day;
   ensureDailyDismissedDate(day);
-  const key = `${category}/${day}/${retry ? 'retry' : 'normal'}`;
+  const personal = category === 'personal';
+  const key = personal ? `personal/${day}/${personalMode}/${retry ? 'regen' : 'normal'}` : `${category}/${day}/${retry ? 'retry' : 'normal'}`;
   const snapshot = dailySnapshots.get(category);
-  if (snapshot?.day === day && (!retry || !snapshot.stale)) {
+  if (snapshot?.day === day && (personal ?
+    !retry && !dailyRequests.has(key) && snapshot.chart.explore_mode === personalMode : !retry || !snapshot.stale)) {
     const synced = syncDailyTracksWithPreferences(snapshot, day);
     if (synced !== snapshot) {
       dailySnapshots.set(category, synced);
@@ -839,6 +927,7 @@ async function showDailyChart(category, retry = false) {
   } catch {
     if (selection !== dailySelection || day !== dailyLocalDate()) return;
     const offline = navigator.onLine === false;
+    updatePersonalControls();
     dailyChartStates.set(category, { state: 'error', offline });
     statusEl.textContent = offline ? '当前处于离线状态，且该榜暂无可用缓存。' : '该榜暂时无法读取，其他榜单不受影响。';
     statusEl.dataset.state = 'error';
@@ -872,6 +961,10 @@ function startRecommendationListening(media, track, attempt) {
   if (listening?.attempt === attempt && listening.track === track) {
     listening.position = media.currentTime;
   } else {
+    if (listening && !listening.completed && listening.seconds >= 1 && listening.seconds < 30 &&
+        !sameRecommendationIdentity(recommendationIdentity(listening.track), recommendationIdentity(track))) {
+      recordPersonalSignal('skipped', listening.track);
+    }
     listeningSessions.set(media, { track, attempt, position: media.currentTime, seconds: 0, recorded: false });
   }
 }
@@ -883,11 +976,16 @@ function interruptRecommendationListening(media) {
 
 function updateRecommendationListening(media, ended = false) {
   const listening = listeningSessions.get(media);
-  if (!listening || listening.recorded || media.seeking || (!ended && (media.paused || media.readyState < 2))) return;
+  if (!listening || media.seeking || (!ended && (media.paused || media.readyState < 2))) return;
   const position = media.currentTime;
   const elapsed = listening.position === null ? 0 : position - listening.position;
   listening.position = position;
   if (elapsed > 0) listening.seconds += elapsed / media.playbackRate;
+  if (ended && !listening.completed && media.duration > 0 && listening.seconds >= media.duration * .85) {
+    listening.completed = true;
+    recordPersonalSignal('completed', listening.track);
+  }
+  if (listening.recorded) return;
   const completedShortTrack = ended && media.duration > 0 && media.duration < 30 && listening.seconds >= media.duration - 0.25;
   if (listening.seconds < 30 && !completedShortTrack) return;
   listening.recorded = true;
@@ -917,6 +1015,17 @@ function updateRecommendationListening(media, ended = false) {
 }
 
 function initRecommendations() {
+  $('#dailyPersonal').onclick = event => {
+    const button = event.target.closest('button');
+    if (!button || button.disabled) return;
+    if (button.dataset.explore) {
+      if (button.dataset.explore === personalMode) return;
+      personalMode = button.dataset.explore;
+      writeDailyPrefsStorage(PERSONAL_MODE_KEY, personalMode);
+    }
+    hideDailyUndoBar();
+    showDailyChart('personal', true);
+  };
   loadDailyPreferences(dailyLocalDate());
   renderDailyBlockedPanel();
 

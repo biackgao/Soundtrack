@@ -10,7 +10,8 @@ from functools import lru_cache
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
-from flask import abort, jsonify, request
+from flask import abort, after_this_request, jsonify, request
+from threading import BoundedSemaphore
 import requests
 
 from soundtrack_local_library import local_request
@@ -71,9 +72,9 @@ def western_params(count):
     return {'format': 'json', 'data': json.dumps(query, separators=(',', ':'))}
 
 
-def western_chart():
+def western_chart(*, timeout=TIMEOUT, allow_redirects=True):
     response = requests.get(QQ_URL, params=western_params(100),
-                            headers=QQ_HEADERS, timeout=TIMEOUT)
+                            headers=QQ_HEADERS, timeout=timeout, allow_redirects=allow_redirects)
     response.raise_for_status()
     data = response.json()['top']['data']
     chart = data['data']
@@ -92,9 +93,9 @@ def western_chart():
     ]
 
 
-def chinese_chart():
+def chinese_chart(*, timeout=TIMEOUT, allow_redirects=True):
     response = requests.get(UNI_URL, params={'pageNo': 1, 'pageSize': 200, 'issue': ''},
-                            headers=HEADERS, timeout=TIMEOUT)
+                            headers=HEADERS, timeout=timeout, allow_redirects=allow_redirects)
     response.raise_for_status()
     data = response.json()['data']
     songs = data['data']
@@ -345,6 +346,35 @@ def youtube_metadata(title, artist, seconds, hour):
 
 
 def configure_charts(app):
+    personal_slots = BoundedSemaphore(2)
+
+    @app.post('/api/recommendations/personal')
+    def recommendations_personal():
+        @after_this_request
+        def prevent_storage(response):
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+
+        local_request()
+        if (request.headers.get('Origin') != request.host_url.rstrip('/') or
+                request.headers.get('Sec-Fetch-Site', '').strip().lower() == 'cross-site'):
+            abort(403)
+        if request.content_length is None or request.content_length > 2_000_000:
+            abort(413)
+        from soundtrack_personal import personal_chart, validate_payload
+        payload = request.get_json(silent=True)
+        if not validate_payload(payload):
+            abort(400)
+        if not personal_slots.acquire(blocking=False):
+            return jsonify(error='推荐生成中，请稍后再试'), 429
+        try:
+            chart = personal_chart(payload)
+            if not chart['tracks']:
+                return jsonify(error='暂时无法生成推荐'), 502
+            return jsonify(chart)
+        finally:
+            personal_slots.release()
+
     @app.post('/api/recommendations/open-youtube')
     def open_recommendation_youtube():
         local_request()
@@ -414,3 +444,36 @@ def configure_charts(app):
             except Exception:
                 app.logger.debug('YouTube metadata unavailable')
         return jsonify(details)
+
+    @app.get('/api/catalog/artist')
+    def catalog_artist():
+        local_request()
+        name = (request.args.get('name') or '').strip()
+        if not name or len(name) > 160:
+            return jsonify(error='请提供有效的歌手名称'), 400
+        from soundtrack_catalog import fetch_artist_detail
+        data = fetch_artist_detail(name)
+        if not data:
+            return jsonify(error='暂未找到该歌手信息'), 404
+        resp = jsonify(data)
+        resp.headers['Cache-Control'] = 'no-store'
+        return resp
+
+    @app.get('/api/catalog/album')
+    def catalog_album():
+        local_request()
+        name = (request.args.get('name') or '').strip()[:160]
+        artist = (request.args.get('artist') or '').strip()[:160]
+        album_id = (request.args.get('id') or '').strip()[:40]
+        provider = (request.args.get('provider') or '').strip().lower()
+        if provider not in ('', 'qq', 'deezer'):
+            return jsonify(error='参数无效'), 400
+        if not name and not album_id:
+            return jsonify(error='请提供专辑名称或标识'), 400
+        from soundtrack_catalog import fetch_album_detail
+        data = fetch_album_detail(name=name, artist=artist, album_id=album_id, provider=provider)
+        if not data:
+            return jsonify(error='暂未找到该专辑信息'), 404
+        resp = jsonify(data)
+        resp.headers['Cache-Control'] = 'no-store'
+        return resp

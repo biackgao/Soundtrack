@@ -59,8 +59,9 @@ def stage_player():
     copy(workspace / 'soundtrack_launcher.py', payload / 'soundtrack_launcher.py')
     for name in ('soundtrack_playlist_import.py', 'soundtrack_local_library.py',
                  'soundtrack_backup.py', 'soundtrack_charts.py', 'soundtrack_secrets.py',
-                 'soundtrack_fonts.py', 'soundtrack_comments.py', 'soundtrack_lx.py',
-                 'lx_sources.json'):
+                 'soundtrack_fonts.py', 'soundtrack_comments.py', 'soundtrack_hifini.py',
+                 'soundtrack_personal.py', 'soundtrack_acoustic.py', 'soundtrack_local_meta.py',
+                 'soundtrack_catalog.py', 'soundtrack_webdav.py', 'soundtrack_subsonic.py', 'soundtrack_lx.py', 'lx_sources.json'):
         copy(workspace / name, payload / name)
     for rel in ('ffmpeg.exe', 'FFMPEG-LICENSE.txt', 'node/node.exe', 'node/LICENSE.txt',
                 'N_m3u8DL-RE.exe', 'mp4decrypt.exe', 'amdecrypt.exe', 'Bento4-LICENSE.txt'):
@@ -69,10 +70,11 @@ def stage_player():
             raise FileNotFoundError(f'Missing required media tool asset: {tool_file}')
         copy(tool_file, payload / 'tools' / rel)
     static = workspace / 'soundtrack-expanded-ui'
-    for name in ('library.js', 'lyrics.js', 'playlists.js', 'recordings.js', 'local-library.js',
-                 'library-backup.js', 'recommendations.js', 'fonts.js', 'comments.js',
+    for name in ('library.js', 'lyrics.js', 'vinyl-stage.js', 'pv-gpu.js', 'pv-stage.js', 'playlists.js', 'recordings.js', 'local-library.js',
+                 'library-backup.js', 'recommendations.js', 'audio-tools.js', 'catalog.js', 'stats.js',
+                 'webdav.js', 'fonts.js', 'comments.js',
                  'desktop-lyrics.html', 'desktop-lyrics.js', 'desktop-lyrics.css',
-                 'playlist-covers.png'):
+                 'playlist-covers.png', 'vendor/pixi.min.js', 'vendor/PIXI-LICENSE.txt'):
         copy(static / name, payload / 'soundtrack-ui' / name)
     materializer = payload / 'setup'
     copy(workspace / 'materialize_soundtrack_components.py', materializer / 'materialize_soundtrack_components.py')
@@ -119,9 +121,11 @@ def verify_clean_payload():
         '声轨.exe', 'soundtrack_launcher.py', 'soundtrack_secrets.py',
         'soundtrack_charts.py', 'soundtrack_backup.py', 'soundtrack_local_library.py',
         'soundtrack_playlist_import.py', 'soundtrack_fonts.py', 'soundtrack_comments.py',
-        'soundtrack_lx.py', 'lx_sources.json',
+        'soundtrack_hifini.py', 'soundtrack_personal.py', 'soundtrack_acoustic.py',
+        'soundtrack_local_meta.py', 'soundtrack_catalog.py', 'soundtrack_webdav.py', 'soundtrack_subsonic.py', 'soundtrack_lx.py', 'lx_sources.json',
         'runtime/Lib/site-packages/_quickjs.pyd', 'runtime/Lib/site-packages/quickjs/__init__.py',
-        'soundtrack-ui/fonts.js', 'soundtrack-ui/comments.js', 'soundtrack-ui/desktop-lyrics.js',
+        'soundtrack-ui/fonts.js', 'soundtrack-ui/comments.js', 'soundtrack-ui/audio-tools.js',
+        'soundtrack-ui/catalog.js', 'soundtrack-ui/stats.js', 'soundtrack-ui/webdav.js', 'soundtrack-ui/vinyl-stage.js', 'soundtrack-ui/pv-gpu.js', 'soundtrack-ui/pv-stage.js', 'soundtrack-ui/vendor/pixi.min.js', 'soundtrack-ui/desktop-lyrics.js',
         'tools/ffmpeg.exe', 'tools/FFMPEG-LICENSE.txt',
         'tools/node/node.exe', 'tools/node/LICENSE.txt',
         'tools/N_m3u8DL-RE.exe', 'tools/mp4decrypt.exe', 'tools/amdecrypt.exe', 'tools/Bento4-LICENSE.txt',
@@ -131,7 +135,9 @@ def verify_clean_payload():
         if not (payload / rel).is_file():
             raise RuntimeError(f'Missing required staged file: {rel}')
     forbidden_anywhere = {
-        'quark-auth.json', 'portable-data.flag', 'netease-imported-ids.json',
+        'quark-auth.json', 'hifini-auth.json', 'webdav-auth.json',
+        'acoustic.sqlite3', 'local-meta.sqlite3', 'subsonic-library.json',
+        'portable-data.flag', 'netease-imported-ids.json',
         'local-library', 'locallibrary', 'audio-cache', 'audiocache',
         'musicdl_outputs', '三体工作区', '.venv', '__pycache__',
     }

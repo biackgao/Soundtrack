@@ -66,7 +66,9 @@ def resolve_portable_data_dir(app_root):
     return None
 
 
-def _credential_path():
+def _credential_path(filename='quark-auth.json'):
+    if filename not in ('quark-auth.json', 'hifini-auth.json', 'webdav-auth.json'):
+        raise OSError('Unsafe credential file')
     app_root = Path(__file__).resolve().parent
     portable_dir = resolve_portable_data_dir(app_root)
     override = os.getenv('SOUNDTRACK_SECRETS_DIR')
@@ -95,7 +97,7 @@ def _credential_path():
     if any(folder.is_relative_to(root) for root in excluded) or any(
             part.rstrip(' .').casefold() in unsafe_names for part in checked_parts):
         raise OSError('Unsafe credential directory')
-    path = folder / 'quark-auth.json'
+    path = folder / filename
     if path.is_symlink() or path.resolve() != path:
         raise OSError('Unsafe credential file')
     return path
@@ -127,11 +129,13 @@ def _validate(cookie):
     return cookie
 
 
-class QuarkCredentialStore:
+class DPAPICredentialStore:
+    filename: str
+
     def _read(self):
         with _lock:
             try:
-                record = json.loads(_credential_path().read_text(encoding='utf-8'))
+                record = json.loads(_credential_path(self.filename).read_text(encoding='utf-8'))
                 if record['version'] != 1 or record['scheme'] != 'dpapi-current-user':
                     return None, None
                 updated = datetime.fromisoformat(record['updated_at'].replace('Z', '+00:00'))
@@ -154,7 +158,7 @@ class QuarkCredentialStore:
         cookie = _validate(cookie)
         with _lock:
             try:
-                path = _credential_path()
+                path = _credential_path(self.filename)
                 encrypted = _dpapi(cookie.encode('utf-8'), True)
                 record = dict(version=1, scheme='dpapi-current-user',
                               ciphertext=base64.b64encode(encrypted).decode('ascii'),
@@ -177,6 +181,35 @@ class QuarkCredentialStore:
     def clear(self):
         with _lock:
             try:
-                _credential_path().unlink(missing_ok=True)
+                _credential_path(self.filename).unlink(missing_ok=True)
             except Exception:
                 raise OSError('Unable to clear credential') from None
+
+
+class QuarkCredentialStore(DPAPICredentialStore):
+    filename = 'quark-auth.json'
+
+
+class HiFiNiCredentialStore(DPAPICredentialStore):
+    filename = 'hifini-auth.json'
+
+
+class WebDAVCredentialStore(DPAPICredentialStore):
+    filename = 'webdav-auth.json'
+
+    def get_config(self):
+        raw, updated = self._read()
+        if not raw:
+            return None, None
+        try:
+            cfg = json.loads(raw)
+            if isinstance(cfg, dict) and isinstance(cfg.get('url'), str):
+                return cfg, updated
+        except Exception:
+            pass
+        return None, None
+
+    def save_config(self, cfg):
+        if not isinstance(cfg, dict):
+            raise ValueError('Invalid WebDAV config')
+        self.save_cookie(json.dumps(cfg, ensure_ascii=False, separators=(',', ':')))

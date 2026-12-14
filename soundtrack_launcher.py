@@ -28,10 +28,14 @@ from requests.exceptions import Timeout, ConnectionError as NetworkError
 from werkzeug.serving import make_server
 
 from soundtrack_backup import configure_backup
-from soundtrack_secrets import QuarkCredentialStore, resolve_portable_data_dir
+from soundtrack_secrets import QuarkCredentialStore, HiFiNiCredentialStore, resolve_portable_data_dir
+from soundtrack_hifini import (HIFINI_SOURCE_ID, HiFiNiClient, hifini_connection_status,
+                              valid_thread_url, open_media, refresh_public_audio)
 from soundtrack_charts import configure_charts, probe_chart, probe_endpoint, probe_result
 from soundtrack_local_library import configure_local_library, local_request
 from soundtrack_comments import configure_comments
+from soundtrack_webdav import configure_webdav
+from soundtrack_subsonic import configure_subsonic
 from soundtrack_playlist_import import PlaylistImportError, import_playlist, netease_playlist_tracks
 
 
@@ -85,6 +89,7 @@ DISABLED_SOURCES = {
 
 # Fixed public endpoints only. Never initialize a search client or use playback credentials.
 PROBE_HOSTS = {
+    'HiFiNi': 'www.hifini.com.cn',
     'Migu': 'music.migu.cn', 'QQ': 'y.qq.com', 'Netease': 'music.163.com',
     'Kuwo': 'www.kuwo.cn', 'Kugou': 'www.kugou.com', 'Bilibili': 'www.bilibili.com',
     'Bodian': 'http://mlyric.kuwo.cn/mobi.s', 'FiveSing': '5sing.kugou.com', 'MOOV': 'moov.hk',
@@ -207,9 +212,9 @@ def component_versions(*, diagnostics=False, ffmpeg=None):
         musicdl_version = None
     return dict(**node_status(root),
                 **{key + '_available': bool(shutil.which(name)) for key, name in MEDIA_TOOLS.items()},
-                core_version='1.6.0', expected_ui_version='1.6.0',
+                core_version='1.8.0', expected_ui_version='1.8.0',
                 data_mode='portable' if resolve_portable_data_dir(root) is not None else 'standard',
-                expected_shell_versions=['1.5.0.0', '1.6.0.0'],
+                expected_shell_versions=['1.7.0.0', '1.8.0.0'],
                 python_version=sys.version.split()[0], musicdl_version=musicdl_version,
                 ffmpeg_available=ffmpeg['ffmpeg_available'], ffmpeg_version=ffmpeg['ffmpeg_version'])
 
@@ -330,6 +335,9 @@ def configure_sources(player):
         player.app.logger.warning("LX module unavailable")
         CATALOG = {}
     catalog.update(CATALOG)
+    catalog[HIFINI_SOURCE_ID] = dict(id=HIFINI_SOURCE_ID, short='HiFiNi',
+                                     label='HiFiNi 音乐磁场', category='华语平台')
+    hifini_store = HiFiNiCredentialStore()
     store = QuarkCredentialStore()
     account_lock = threading.RLock()
 
@@ -356,18 +364,30 @@ def configure_sources(player):
                             if callable(getattr(resource, 'close', None)):
                                 resource.close()
                 state = store.status()
-                player.SUPPORTED_SOURCES = {
-                    source: {**info, 'default': source == 'MiguMusicClient'}
-                    for source, info in catalog.items() if source not in DISABLED_SOURCES
-                    and (state['bound'] or source not in QUARK_SOURCES)
-                }
-                player.SOURCE_ORDER = list(player.SUPPORTED_SOURCES)
+                self._publish(state, hifini_store.status())
                 return state
+
+        def reload_hifini(self):
+            with account_lock:
+                state = hifini_store.status()
+                self._publish(store.status(), state)
+                return state
+
+        def _publish(self, state, hifini):
+            player.SUPPORTED_SOURCES = {
+                source: {**info, 'default': source == 'MiguMusicClient'}
+                for source, info in catalog.items() if source not in DISABLED_SOURCES
+                and (state['bound'] or source not in QUARK_SOURCES)
+                and (hifini['bound'] or source != HIFINI_SOURCE_ID)
+            }
+            player.SOURCE_ORDER = list(player.SUPPORTED_SOURCES)
 
         def client(self, source):
             with self.locks[source]:
                 if source not in player.SUPPORTED_SOURCES:
                     raise KeyError(source)
+                if source == HIFINI_SOURCE_ID:
+                    return HiFiNiClient(hifini_store.get_cookie)
                 if source in CATALOG:
                     return LXClient(source)
                 if source not in self.clients:
@@ -403,6 +423,45 @@ def configure_sources(player):
         ])
 
     player.app.view_functions['api_sources'] = api_sources
+
+    @player.app.after_request
+    def protect_hifini_response(response):
+        if request.path.startswith('/api/account/hifini'):
+            response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @player.app.get('/api/account/hifini')
+    @player.app.post('/api/account/hifini')
+    @player.app.post('/api/account/hifini/test')
+    @player.app.post('/api/account/hifini/unbind')
+    def hifini_account():
+        local_request()
+        origin = request.headers.get('Origin')
+        if ((request.method == 'POST' or origin is not None) and origin != request.host_url.rstrip('/')
+                or request.headers.get('Sec-Fetch-Site') == 'cross-site'):
+            return jsonify(error='请求来源无效'), 403
+        if request.path.endswith('/test'):
+            status = hifini_connection_status(hifini_store.get_cookie())
+            return jsonify(ok=status == 'valid', status=status)
+        with account_lock:
+            if request.method != 'POST':
+                state = hifini_store.status()
+            else:
+                clear = request.path.endswith('/unbind')
+                try:
+                    if clear:
+                        hifini_store.clear()
+                    else:
+                        body = request.get_json(silent=True, cache=False)
+                        hifini_store.save_cookie(body.get('cookie') if isinstance(body, dict) else None)
+                    state = player.MANAGER.reload_hifini()
+                    if state['bound'] == clear:
+                        raise OSError
+                except ValueError:
+                    return jsonify(error='凭据格式无效'), 400
+                except OSError:
+                    return jsonify(error='无法更新本机凭据'), 500
+            return jsonify(**state, hifini_sources=[HIFINI_SOURCE_ID])
 
     @player.app.get('/api/account/quark')
     @player.app.post('/api/account/quark')
@@ -759,7 +818,7 @@ class SessionAudioCache:
     def persistent(self, entry):
         song = entry['song_info']
         identifier = getattr(song, 'identifier', None)
-        return (self.enabled and type(identifier) in (str, int) and bool(str(identifier or '').strip())
+        return (entry.get("source") != HIFINI_SOURCE_ID and self.enabled and type(identifier) in (str, int) and bool(str(identifier or '').strip())
                 and has_direct_audio(song))
 
     @staticmethod
@@ -787,6 +846,8 @@ class SessionAudioCache:
             return (self.clear_generation, self.key(entry)) in self.pending
 
     def enqueue(self, entry):
+        if entry.get('source') == HIFINI_SOURCE_ID:
+            return
         key = self.key(entry)
         with self.lock:
             ticket = (self.clear_generation, key)
@@ -821,6 +882,8 @@ class SessionAudioCache:
                     self.jobs.task_done()
 
     def save(self, entry, generation, key, disk):
+        if entry.get('source') == HIFINI_SOURCE_ID:
+            return
         headers = {name: value for name, value in entry['headers'].items()
                    if name.lower() not in ('range', 'accept-encoding')}
         headers['Accept-Encoding'] = 'identity'
@@ -941,7 +1004,167 @@ class SessionAudioCache:
                 self.jobs.put(None)
 
 
+def hifini_cover(song):
+    if not song.cover_url:
+        return '', 404
+    try:
+        incoming = open_media(song.cover_url)
+        try:
+            if incoming.status != 200:
+                return '', 404
+            data = incoming.read(4194305)
+        finally:
+            incoming.close()
+        if len(data) > 4194304:
+            return '', 413
+        if data.startswith(b'\xff\xd8\xff'):
+            mime = 'image/jpeg'
+        elif data.startswith(b'\x89PNG\r\n\x1a\n'):
+            mime = 'image/png'
+        elif data.startswith(b'RIFF') and data[8:12] == b'WEBP':
+            mime = 'image/webp'
+        else:
+            return '', 415
+        return Response(data, mimetype=mime, headers={'X-Content-Type-Options': 'nosniff'})
+    except Exception:
+        return '', 502
+
+
+def stream_hifini(song):
+    byte_range = request.headers.get('Range', '')
+    if byte_range and not re.fullmatch(r'bytes=(?:[0-9]+-[0-9]*|-[0-9]+)', byte_range):
+        return '', 416
+    incoming = None
+    try:
+        incoming = open_media(song.download_url, byte_range)
+        if incoming.status in (401, 403, 404, 410):
+            incoming.close()
+            refreshed = refresh_public_audio(song.identifier)
+            if not refreshed:
+                return '', 502
+            song.download_url = refreshed.download_url
+            incoming = open_media(song.download_url, byte_range)
+        if incoming.status not in (200, 206):
+            incoming.close()
+            return '', 416 if incoming.status == 416 else 502
+        headers = {'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes',
+                   'X-Content-Type-Options': 'nosniff'}
+        for name, pattern in [('Content-Length', r'[0-9]+'), ('Content-Range', r'bytes [0-9]+-[0-9]+/[0-9]+')]:
+            value = incoming.getheader(name)
+            if value and re.fullmatch(pattern, value):
+                headers[name] = value
+        mime = {'m4a': 'audio/mp4', 'mp3': 'audio/mpeg'}.get(song.ext, 'audio/' + song.ext)
+        response = Response(iter(lambda: incoming.read(65536), b''), status=incoming.status,
+                            headers=headers, mimetype=mime)
+        response.call_on_close(incoming.close)
+        return response
+    except Exception:
+        if incoming is not None:
+            incoming.close()
+        return '', 502
+
+
+_netease_cache = {}
+_netease_lock = threading.Lock()
+_netease_id = re.compile(r'[0-9]{1,20}')
+
+
+def netease_direct_song(song_id):
+    song_id = str(song_id)
+    if not _netease_id.fullmatch(song_id):
+        return None
+    with _netease_lock:
+        cached = _netease_cache.get(song_id)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+
+    headers = {'Referer': 'https://music.163.com/', 'Cookie': 'os=pc',
+               'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36'}
+
+    def api(path):
+        response = fetch_audio('https://music.163.com/api/song/' + path, headers=headers,
+                               timeout=6, allow_redirects=False)
+        response.raise_for_status()
+        result = response.json()
+        return result if result.get('code', 200) == 200 else {}
+
+    try:
+        detail = api(f'detail?id={song_id}&ids=[{song_id}]')['songs'][0]
+        if not detail.get('name') or str(detail.get('id', song_id)) != song_id:
+            return None
+        audio = api(f'enhance/player/url?br=320000&ids=[{song_id}]')['data'][0]
+        url = audio.get('url')
+        if (audio.get('code', 200) != 200 or audio.get('freeTrialInfo')
+                or str(audio.get('id', song_id)) != song_id or not isinstance(url, str)
+                or not url.startswith(('https://', 'http://')) or not urlsplit(url).hostname
+                or urlsplit(url).path.lower().endswith(('.m3u8', '.mpd'))):
+            return None
+        album = detail.get('album') or detail.get('al') or {}
+        if not isinstance(album, dict):
+            album = {}
+        ext = str(audio.get('type') or 'mp3').lower()
+        artists = detail.get('artists') or detail.get('ar') or []
+        singers = ', '.join(a['name'] for a in artists if a.get('name'))
+        seconds = int(detail.get('duration') or detail.get('dt') or audio.get('time') or 0) // 1000
+        size = int(audio.get('size') or 0)
+    except (RequestException, ValueError, TypeError, AttributeError, KeyError, IndexError):
+        return None
+
+    lyrics = {}
+    try:
+        lyrics = api(f'lyric?id={song_id}&lv=-1&kv=-1&tv=-1')
+    except (RequestException, ValueError, TypeError, AttributeError):
+        pass
+
+    def lyric_text(key):
+        item = lyrics.get(key)
+        value = item.get('lyric') if isinstance(item, dict) else item
+        return value if isinstance(value, str) else ''
+
+    from musicdl.modules.utils import SongInfo
+    song = SongInfo()
+    song.source = 'NeteaseMusicClient'
+    song.identifier = song_id
+    song.song_name = detail['name']
+    song.singers = singers or '未知艺人'
+    song.album = album.get('name') or ''
+    song.cover_url = album.get('picUrl') or ''
+    song.duration = f'{seconds // 60:02d}:{seconds % 60:02d}'
+    song.duration_s = seconds
+    song.download_url = url
+    song.ext = ext
+    song.file_size = f'{size / 1048576:.2f} MB'
+    song.file_size_bytes = size
+    song.lyric = lyric_text('lrc')
+    song.raw_data = {'search': detail, 'download': audio,
+                     'lyric': {'lyric': song.lyric, 'tlyric': lyric_text('tlyric'),
+                               'yrc': lyric_text('yrc') or lyric_text('klyric')}}
+    with _netease_lock:
+        _netease_cache.pop(song_id, None)
+        if len(_netease_cache) >= 500:
+            _netease_cache.pop(next(iter(_netease_cache)))
+        _netease_cache[song_id] = (time.monotonic() + 15 * 60, song)
+    return song
+
+
 def configure_tracks(player, audio_cache=None):
+    @player.app.get('/api/netease/track')
+    def netease_track():
+        local_request()
+        song_id = request.args.get('netease_id', '')
+        if not _netease_id.fullmatch(song_id):
+            return jsonify(error='网易云歌曲 ID 无效。'), 400
+        song = netease_direct_song(song_id)
+        if not song or not has_direct_audio(song):
+            return jsonify(error='暂无可用播放链接。'), 404
+        source = 'NeteaseMusicClient'
+        token = player.REGISTRY.add(song, source)
+        payload = player._track_payload(song, token)
+        payload.update(source_id=source, netease_id=song_id, source_rank=0, playable=True,
+                       track_id=sha256(song_id.encode()).hexdigest())
+        payload.update(search_recording_metadata(song))
+        return jsonify(payload)
+
     def drain(buckets, cursors, source, seen, lock, emit):
         count = 0
         for index, bucket in enumerate(buckets):
@@ -957,6 +1180,12 @@ def configure_tracks(player, audio_cache=None):
                     token = player.REGISTRY.add(song, source)
                     payload = player._track_payload(song, token)
                     payload['source_id'] = source
+                    if source == HIFINI_SOURCE_ID:
+                        page = (song.raw_data or {}).get('source_page_url')
+                        payload.pop('source_page_url', None)
+                        if valid_thread_url(page):
+                            payload['source_page_url'] = page
+                        payload['source_label'] = 'HiFiNi'
                     if source == 'AppleMusicClient' and not (song.raw_data or {}).get('download'):
                         payload['preview_only'] = True
                         payload['source_label'] = 'Apple Music · 试听'
@@ -1060,7 +1289,7 @@ def configure_tracks(player, audio_cache=None):
     def cache_played_audio(token):
         local_request()
         entry = player.REGISTRY.get(token)
-        if entry and has_public_hls_audio(entry['song_info']):
+        if entry and (entry.get('source') == HIFINI_SOURCE_ID or has_public_hls_audio(entry['song_info'])):
             return '', 204
         if not entry or not has_playable_audio(entry['song_info'], False):
             return '', 404
@@ -1072,6 +1301,11 @@ def configure_tracks(player, audio_cache=None):
 
     @player.app.before_request
     def check_audio():
+        if request.path.startswith('/api/cover/'):
+            entry = player.REGISTRY.get(request.path.rsplit('/', 1)[-1])
+            if entry and entry.get('source') == HIFINI_SOURCE_ID:
+                return hifini_cover(entry['song_info'])
+            return None
         if request.endpoint == 'api_stream':
             token = request.view_args['token']
         elif request.endpoint == 'api_download':
@@ -1080,6 +1314,10 @@ def configure_tracks(player, audio_cache=None):
         else:
             return None
         entry = player.REGISTRY.get(token) if isinstance(token, str) else None
+        if entry and entry.get('source') == HIFINI_SOURCE_ID:
+            if request.endpoint == 'api_download':
+                return jsonify(error='HiFiNi 仅支持试听'), 403
+            return stream_hifini(entry['song_info'])
         if entry and has_public_hls_audio(entry['song_info']):
             if not player.ffmpeg_status()['ffmpeg_available']:
                 return jsonify(error='该歌曲为公开 HLS 流媒体，需安装 FFmpeg 后播放或下载。'), 415
@@ -1155,7 +1393,7 @@ def configure_search(player):
         try:
             if stopped.is_set():
                 return
-            if client.source.startswith("LX") and hasattr(client, "search"):
+            if (client.source == HIFINI_SOURCE_ID or client.source.startswith("LX")) and hasattr(client, "search"):
                 client.search(keyword,url,bucket,stopped)
                 return
             # The upstream worker renews its requests and audio-probe sessions.
@@ -1219,15 +1457,20 @@ def load_player(audio_cache=None):
         user_data = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'Soundtrack' / 'LocalLibrary'
     else:
         user_data = root / 'local-library'
-    local_library = configure_local_library(player, Path(os.environ.get('SOUNDTRACK_LIBRARY_DIR') or user_data))
-    comments_dir = portable_dir if portable_dir is not None else local_library.directory.parent
+    local_library = configure_local_library(
+        player, Path(os.environ.get('SOUNDTRACK_LIBRARY_DIR') or user_data),
+        player.ffmpeg_path)
+    data_root = portable_dir if portable_dir is not None else local_library.directory.parent
     comments_library = configure_comments(
-        player.app, player.REGISTRY, Path(os.environ.get('SOUNDTRACK_COMMENTS_DIR') or comments_dir))
+        player.app, player.REGISTRY, Path(os.environ.get('SOUNDTRACK_COMMENTS_DIR') or data_root))
     default_fonts = portable_dir / 'Fonts' if portable_dir is not None else local_library.directory.parent / 'fonts'
     fonts_dir = Path(os.environ.get('SOUNDTRACK_FONTS_DIR') or default_fonts)
     configure_fonts(player.app, fonts_dir)
     configure_backup(player.app, local_library)
     configure_charts(player.app)
+    configure_webdav(player.app)
+    player.app.extensions['soundtrack_netease_song'] = netease_direct_song
+    configure_subsonic(player, local_library, data_root)
 
     @player.app.get('/api/playlist/netease-ids')
     def playlist_netease_ids():

@@ -1,8 +1,8 @@
 [Setup]
 AppId={{F0EE268A-2CDF-48B5-9054-E16CA6289DD7}
 AppName=声轨
-AppVersion=1.6.0
-AppVerName=声轨 1.6.0
+AppVersion=1.8.0
+AppVerName=声轨 1.8.0
 AppPublisher=Soundtrack
 DefaultDirName={localappdata}\Programs\Soundtrack
 DefaultGroupName=声轨
@@ -12,11 +12,11 @@ MinVersion=10.0.19045
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=output
-OutputBaseFilename=1.6.0声轨
+OutputBaseFilename=1.8.0声轨
 SetupIconFile=..\soundtrack.ico
 UninstallDisplayIcon={app}\声轨.exe
 VersionInfoDescription=Soundtrack Windows Setup
-VersionInfoVersion=1.6.0.0
+VersionInfoVersion=1.8.0.0
 WizardStyle=modern
 Compression=lzma2/fast
 SolidCompression=yes

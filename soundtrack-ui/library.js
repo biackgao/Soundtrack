@@ -7,6 +7,8 @@ const libraryData = {
 };
 let activePane = 'home';
 let openPlaylistId = null;
+let libraryFilterQuery = '';
+let libraryRenderTarget = null;
 let savedLookup = null;
 let playbackQueue = null;
 const playedQueueTracks = new WeakMap();
@@ -40,6 +42,7 @@ function normalizeTrackText(text) {
 
 function libraryKey(track) {
   if (track.local_id) return track.local_id;
+  if (track.webdav_id) return track.webdav_id;
   return `${normalizeTrackText(track.song_name)}|${normalizeTrackText(track.singers)}`;
 }
 
@@ -57,7 +60,8 @@ function describeTrack(track) {
     track_id: track.track_id || '',
     ...(typeof track.netease_id === 'string' && /^[0-9]{1,20}$/.test(track.netease_id)
       ? { netease_id: track.netease_id } : {}),
-    ...(track.local_id ? { local_id: track.local_id, ext: track.ext, file_name: track.file_name } : {})
+    ...(track.local_id ? { local_id: track.local_id, ext: track.ext, file_name: track.file_name } : {}),
+    ...(track.webdav_id ? { webdav_id: track.webdav_id, ext: track.ext } : {})
   };
 }
 
@@ -148,6 +152,7 @@ function preserveSearchView() {
 }
 
 function showPane(pane, playlistId = null) {
+  if (activePane === 'local' && pane !== 'local') stopAcousticMonitor();
   const returning = activePane !== 'search' && pane === 'search';
   if (activePane === 'search' && pane !== 'search') preserveSearchView();
   activePane = pane;
@@ -159,8 +164,13 @@ function showPane(pane, playlistId = null) {
   $('#homeView').hidden = pane !== 'home';
   $('#dailyView').hidden = pane !== 'daily';
   $('#searchView').hidden = pane !== 'search';
-  $('#libraryView').hidden = pane === 'home' || pane === 'search' || pane === 'daily';
+  if ($('#catalogView')) $('#catalogView').hidden = pane !== 'catalog';
+  if ($('#statsView')) $('#statsView').hidden = pane !== 'stats';
+  if ($('#webdavView')) $('#webdavView').hidden = pane !== 'webdav';
+  $('#libraryView').hidden = pane === 'home' || pane === 'search' || pane === 'daily' ||
+    pane === 'catalog' || pane === 'stats' || pane === 'webdav';
   if (returning) $('#searchView').scrollTop = searchScrollTop;
+  if (pane === 'stats' && typeof renderStatsView === 'function') renderStatsView();
   if (pane === 'daily') { refreshDailyDate(); if(displayedDaily) startDailyScout(); }
   else stopDailyScout();
 }
@@ -290,6 +300,13 @@ function bindLibraryDrag(handle, row, pane, playlist, song, index) {
 function renderLibrary(pane, playlist, movedIndex = null) {
   finishLibraryDrag();
   const isPlaylist = pane === 'playlist';
+  const targetKey = isPlaylist ? `playlist:${playlist.id}` : pane;
+  if (libraryRenderTarget !== targetKey) {
+    libraryRenderTarget = targetKey;
+    libraryFilterQuery = '';
+    const filterInput = $('#libraryFilterInput');
+    if (filterInput) filterInput.value = '';
+  }
   showPane(pane, isPlaylist ? playlist.id : null);
   const songs = isPlaylist ? playlist.tracks : libraryData[pane];
   const title = isPlaylist ? playlist.title : { likes: '我的喜欢', recent: '最近播放', local: '本地音乐' }[pane];
@@ -298,34 +315,65 @@ function renderLibrary(pane, playlist, movedIndex = null) {
   $('#playlistHeaderActions').hidden = !isPlaylist;
   $('#clearRecent').hidden = pane !== 'recent' || !songs.length;
   $('#localActions').hidden = pane !== 'local';
+  $('#acousticStatus').hidden = pane !== 'local' || !$('#acousticStatus').textContent;
   $('#localLibraryStatus').hidden = pane !== 'local' || !$('#localLibraryStatus').textContent;
   const notice = $('#playlistImportNotice');
   notice.hidden = !playlist?.importMissing;
   notice.textContent = playlist?.importMissing ? `原平台有 ${playlist.importMissing} 首未返回，本次导入了 ${songs.length} 首。` : '';
+
+  const filterBar = $('#libraryFilterBar');
+  const filterCount = $('#libraryFilterCount');
+  const filterClear = $('#libraryFilterClear');
+  const query = libraryFilterQuery.trim().toLowerCase();
+  const indexedSongs = songs.map((song, originalIndex) => ({ song, originalIndex }));
+  const visible = query ? indexedSongs.filter(({ song }) =>
+    `${song.song_name || ''} ${song.singers || ''} ${song.album || ''}`.toLowerCase().includes(query)
+  ) : indexedSongs;
+  if (filterBar) filterBar.hidden = songs.length === 0;
+  if (filterClear) filterClear.hidden = !query;
+  if (filterCount) {
+    filterCount.textContent = query ? `筛选 ${visible.length} / ${songs.length} 首（清空后可拖拽排序）` : `共 ${songs.length} 首`;
+  }
+
   const empty = $('#libraryEmpty');
-  empty.hidden = songs.length !== 0;
-  empty.textContent = {
+  empty.hidden = visible.length !== 0;
+  empty.textContent = query ? `没有找到包含「${libraryFilterQuery.trim()}」的曲目。` : {
     playlist: '搜索歌曲后，点击「收藏到歌单」就能添加曲目。',
     likes: '点击曲目旁的爱心，将歌曲加入「我的喜欢」。',
     recent: '播放过的曲目会显示在这里。',
     local: '将文件或整个文件夹拖进声轨，或者使用上方的添加按钮。已下载的歌曲也会显示在这里。'
   }[pane];
   const fragment = document.createDocumentFragment();
-  songs.forEach((song, index) => {
+  visible.forEach(({ song, originalIndex }, displayIndex) => {
     const row = document.createElement('li');
     row.className = 'library-track';
-    row.innerHTML = `<button type="button" class="library-drag" draggable="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01"/></svg></button>
+    row.innerHTML = `<button type="button" class="library-drag" draggable="${query ? 'false' : 'true'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01"/></svg></button>
       <span class="library-track-number"></span><button type="button" class="library-track-title" title="播放"><strong></strong><small></small></button>
       <span class="library-track-source"></span><span class="library-track-actions"><button type="button" class="favorite-button"></button>
       <button type="button" class="collect-button"></button></span>`;
-    row.querySelector('.library-track-number').textContent = String(index + 1);
+    row.querySelector('.library-track-number').textContent = String(originalIndex + 1);
     row.querySelector('strong').textContent = song.song_name;
     row.querySelector('small').textContent = song.singers;
     renderTrackSources(row.querySelector('.library-track-source'), song);
-    row.querySelector('.library-track-title').onclick = () => startQueue(songs, index);
-    bindLibraryDrag(row.querySelector('.library-drag'), row, pane, playlist, song, index);
+    row.querySelector('.library-track-title').onclick = () => startQueue(songs, originalIndex);
+    const dragBtn = row.querySelector('.library-drag');
+    if (query) {
+      dragBtn.disabled = true;
+      dragBtn.title = '清空筛选后可拖动排序';
+    } else {
+      bindLibraryDrag(dragBtn, row, pane, playlist, song, originalIndex);
+    }
     bindFavorite(row.querySelector('.favorite-button'), song);
     bindCollect(row.querySelector('.collect-button'), song);
+    if (pane === 'local') {
+      const similar = document.createElement('button');
+      similar.type = 'button';
+      similar.className = 'find-similar';
+      similar.textContent = '相似';
+      similar.setAttribute('aria-label', `查找与「${song.song_name}」听感相似的歌曲`);
+      similar.onclick = () => recommendLocal(song, similar);
+      row.querySelector('.library-track-actions').appendChild(similar);
+    }
     if (isPlaylist || pane === 'recent') {
       const remove = document.createElement('button');
       remove.type = 'button';
@@ -338,7 +386,7 @@ function renderLibrary(pane, playlist, movedIndex = null) {
         saveTrackList('recent', libraryData.recent.filter(entry => entry !== song));
         renderLibrary('recent');
         const remaining = $('#libraryTracks').querySelectorAll('.remove-recent');
-        (remaining[Math.min(index, remaining.length - 1)] || $('[data-pane="recent"]')).focus();
+        (remaining[Math.min(displayIndex, remaining.length - 1)] || $('[data-pane="recent"]')).focus();
         toast('已删除这条播放记录');
       };
       row.querySelector('.library-track-actions').appendChild(remove);
@@ -346,7 +394,7 @@ function renderLibrary(pane, playlist, movedIndex = null) {
     fragment.appendChild(row);
   });
   $('#libraryTracks').replaceChildren(fragment);
-  if (movedIndex !== null) {
+  if (movedIndex !== null && !query) {
     $('#libraryTracks').children[movedIndex]?.querySelector('.library-drag')?.focus({ preventScroll: true });
   }
 }
@@ -355,13 +403,38 @@ function initLibrary() {
   document.querySelectorAll('.nav-item[data-pane]').forEach(button => {
     button.onclick = () => {
       const pane = button.dataset.pane;
-      if (pane === 'home' || pane === 'daily' || pane === 'search') { showPane(pane); return; }
+      if (pane === 'home' || pane === 'daily' || pane === 'search' || pane === 'stats') { showPane(pane); return; }
+      if (pane === 'webdav') { typeof openWebdavLibrary === 'function' && openWebdavLibrary(); return; }
       if (pane === 'local') openLocalLibrary();
       else renderLibrary(pane);
       $('#libraryView').scrollTop = 0;
     };
   });
   $('#libraryBack').onclick = () => showPane('home');
+  const filterInput = $('#libraryFilterInput');
+  const filterClear = $('#libraryFilterClear');
+  const reapplyLibraryFilter = () => {
+    if (!['likes', 'recent', 'local', 'playlist'].includes(activePane)) return;
+    if (activePane === 'playlist') {
+      const pl = playlistRecords.get(openPlaylistId);
+      if (pl) renderLibrary('playlist', pl);
+    } else {
+      renderLibrary(activePane);
+    }
+  };
+  if (filterInput) {
+    filterInput.addEventListener('input', () => {
+      libraryFilterQuery = filterInput.value;
+      reapplyLibraryFilter();
+    });
+  }
+  if (filterClear) {
+    filterClear.onclick = () => {
+      libraryFilterQuery = '';
+      if (filterInput) { filterInput.value = ''; filterInput.focus(); }
+      reapplyLibraryFilter();
+    };
+  }
   $('#clearRecent').onclick = () => $('#clearRecentDialog').showModal();
   $('#confirmClearRecent').onclick = () => {
     saveTrackList('recent', []);
@@ -399,6 +472,7 @@ function startQueue(songs, index, manual = null) {
 function matchesQueueEntry(entry, track) {
   if (entry === track || (entry.token && entry.token === track.token)) return true;
   if (entry.local_id || track.local_id) return entry.local_id === track.local_id;
+  if (entry.webdav_id || track.webdav_id) return entry.webdav_id === track.webdav_id;
   const entryGroup = recordingByTrack.get(entry);
   const trackGroup = recordingByTrack.get(track);
   if (entryGroup && trackGroup) {
@@ -892,7 +966,7 @@ function findQueuedTrack(selected, allowFallback = false) {
 }
 
 function resolveKnownTrack(selected, allowFallback = false) {
-  if (selected.local_id) return selected;
+  if (selected.local_id || selected.webdav_id) return selected;
   const choice = playbackQueue?.choices.get(selected);
   if (choice && sourceAvailable(choice)) return choice;
   const cached = cachedQueueTracks.get(selected);
@@ -939,7 +1013,57 @@ const FAST_LOOKUP_SOURCES = [
   'FiveSingMusicClient', 'SodaMusicClient'
 ];
 
+const directNeteaseCache = new Map();
+async function directNeteaseTrack(neteaseId, signal) {
+  const cached = directNeteaseCache.get(neteaseId);
+  if (cached?.expires > Date.now()) return cached.track;
+  directNeteaseCache.delete(neteaseId);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal?.aborted) return null;
+  signal?.addEventListener('abort', abort);
+  const timer = setTimeout(abort, 6000);
+  try {
+    const response = await fetch('/api/netease/track?netease_id=' + encodeURIComponent(neteaseId),
+      { signal: controller.signal, credentials: 'omit', cache: 'no-store' });
+    if (!response.ok) return null;
+    const track = await response.json();
+    if (controller.signal.aborted || !track?.token || track.playable === false || track.preview_only) return null;
+    if (directNeteaseCache.size >= 500) directNeteaseCache.delete(directNeteaseCache.keys().next().value);
+    directNeteaseCache.set(neteaseId, { track, expires: Date.now() + 15 * 60 * 1000 });
+    return track;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
 function lookupQueuedTrack(selected, onFound, onMissing, onCandidate = null, excluded = null, allSources = false, scout = false) {
+  const search = () => lookupQueuedTrackBySearch(selected, onFound, onMissing, onCandidate, excluded, allSources, scout);
+  const id = String(selected.netease_id ?? '');
+  const source = 'NeteaseMusicClient';
+  if (!/^[0-9]{1,20}$/.test(id) || selected.local_id || selected.webdav_id || onCandidate ||
+      excluded?.has(source) || !enabledPlatforms.has(source)) return search();
+  const manual = recordingByTrack.get(selected)?.manual;
+  const preferred = manual ? platformId(manual) : preferenceFor(selected)?.id;
+  if (preferred && preferred !== source) return search();
+
+  const controller = new AbortController();
+  let cancelSearch;
+  directNeteaseTrack(id, controller.signal).then(track => {
+    if (controller.signal.aborted) return;
+    if (track && !excluded?.has(upcomingSourceKey(track))) onFound(track);
+    else cancelSearch = search();
+  });
+  return () => {
+    controller.abort();
+    cancelSearch?.();
+  };
+}
+
+function lookupQueuedTrackBySearch(selected, onFound, onMissing, onCandidate = null, excluded = null, allSources = false, scout = false) {
   const daily = Number.isInteger(selected.rank);
   const enabled = [...enabledPlatforms];
   const memory = recentMatches.get(matchKey(selected));

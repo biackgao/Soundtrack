@@ -24,10 +24,14 @@ if (windowHost) {
   const controls = $('#windowActions');
   const maximize = controls.querySelector('[data-window-action="maximize"]');
   root.classList.add('desktop-window');
-  for (const button of controls.querySelectorAll('button')) {
+  for (const button of controls.querySelectorAll('button[data-window-action]')) {
     button.addEventListener('click', () => windowHost.postMessage(button.dataset.windowAction));
   }
   windowHost.addEventListener('message', ({ data }) => {
+    if (data === 'mini-mode-on' || data === 'mini-mode-off') {
+      applyMiniModeUi(data === 'mini-mode-on');
+      return;
+    }
     if (data !== 'maximized' && data !== 'restored') return;
     const maximized = data === 'maximized';
     const label = maximized ? '还原' : '最大化';
@@ -36,7 +40,67 @@ if (windowHost) {
     maximize.setAttribute('aria-label', label);
   });
 }
-const SOUNDTRACK_UI_VERSION = '1.6.0';
+function applyMiniModeUi(active) {
+  document.body.classList.toggle('mini-mode', active);
+  if (active) closeVinylStage();
+  if (active) {
+    setLyricsOpen(false);
+    setQueueOpen(false);
+    typeof closeComments === 'function' && closeComments();
+    $('#dlDrawer')?.classList.remove('open');
+  }
+  const btn = $('#miniModeBtn');
+  if (btn) {
+    btn.setAttribute('aria-pressed', String(active));
+    btn.title = active ? '恢复完整窗口 (Ctrl+M)' : '迷你模式 (Ctrl+M)';
+  }
+  const exitBtn = $('#miniExitBtn');
+  if (exitBtn) {
+    exitBtn.hidden = !active;
+    exitBtn.title = '恢复完整窗口 (Esc / Ctrl+M)';
+  }
+  const lyrBtn = $('#lyricsToggle');
+  if (lyrBtn) {
+    if (active) {
+      lyrBtn.classList.toggle('on', Boolean(deskLyricsOpen));
+      lyrBtn.title = windowHost ? '开关桌面悬浮歌词' : '迷你歌词预览';
+    } else {
+      lyrBtn.classList.toggle('on', $('#lyricsPanel')?.classList.contains('open'));
+      lyrBtn.title = '歌词';
+    }
+  }
+  if (active && typeof syncLyric === 'function') syncLyric(audio.currentTime, true);
+}
+function toggleMiniMode() {
+  const next = !document.body.classList.contains('mini-mode');
+  if (windowHost) {
+    windowHost.postMessage(next ? 'mini-mode-enter' : 'mini-mode-exit');
+  } else {
+    applyMiniModeUi(next);
+  }
+}
+$('#miniModeBtn')?.addEventListener('click', toggleMiniMode);
+$('#miniExitBtn')?.addEventListener('click', () => {
+  if (windowHost) windowHost.postMessage('mini-mode-exit');
+  else applyMiniModeUi(false);
+});
+$('#npCover')?.addEventListener('dblclick', () => {
+  if (document.body.classList.contains('mini-mode')) toggleMiniMode();
+});
+document.addEventListener('keydown', event => {
+  const tag = event.target?.tagName;
+  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable;
+  if (event.key === 'Escape' && document.body.classList.contains('mini-mode') && !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    toggleMiniMode();
+    return;
+  }
+  if (!typing && event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'm') {
+    event.preventDefault();
+    toggleMiniMode();
+  }
+});
+const SOUNDTRACK_UI_VERSION = '1.8.0';
 
 async function copyProjectRepo() {
   try {
@@ -541,44 +605,73 @@ function initDiagnostics() {
 }
 initDiagnostics();
 
-function initQuarkAccount() {
+function initAccount(provider) {
+  const hifini = provider === 'hifini';
+  const field = suffix => $('#' + provider + suffix);
   const panel = $('#quarkAccountPanel');
+  const badge = $(hifini ? '#hifiniBadge' : '#quarkBadge');
+  const endpoint = hifini ? '/api/account/hifini' : '/api/account/quark';
+  let waiting = false;
   if (!panel) return;
-  const input = $('#quarkCookieInput');
-  const message = $('#quarkMessage');
-  const login = $('#quarkWebLoginBtn');
+  const input = field('CookieInput');
+  const message = field('Message');
+  const login = field('WebLoginBtn');
   if (windowHost) {
     login.hidden = false;
     login.onclick = () => {
+      if (hifini) {
+        waiting = true;
+        message.textContent = '请在内置窗口完成登录。';
+        try { windowHost.postMessage('hifini-login-open'); }
+        catch { waiting = false; message.textContent = '无法打开登录窗口，请手动绑定。'; }
+        return;
+      }
       windowHost.postMessage('quark-login-open');
-      $('#quarkManual').open = true;
+      field('Manual').open = true;
       message.textContent = '网页登录后请在下方粘贴 Cookie 完成绑定。';
     };
   }
+  if (windowHost && hifini) {
+    windowHost.addEventListener('message', ({ data }) => {
+      if (!waiting || !panel.open) return;
+      if (data?.kind === 'hifini-login-cookie' && typeof data.cookie === 'string' && data.cookie.trim()) {
+        waiting = false;
+        account('save', data.cookie);
+      } else if (data?.kind === 'hifini-login-cancelled') {
+        waiting = false;
+        message.textContent = '已取消登录。';
+      } else if (data?.kind === 'hifini-login-error' || data?.kind === 'hifini-login-cookie') {
+        waiting = false;
+        message.textContent = '登录失败，请重试或手动绑定。';
+      }
+    });
+  }
   const labels = {
+    blocked: '站点暂时限制访问，请稍后重试。',
     valid: '账号连通正常', invalid: '凭据已失效，请重新绑定', unbound: '尚未绑定账号',
-    timeout: '连接超时，请稍后重试', offline: '无法连接夸克，请检查网络',
+    timeout: '连接超时，请稍后重试', offline: '无法连接站点，请检查网络',
     upstream_error: '暂时无法确认账号状态，请稍后重试'
   };
   let busy = false;
   let bound = false;
-  async function account(action) {
+  async function account(action, supplied) {
     if (busy) return;
-    busy = true;
+    waiting = false;
+    login.disabled = busy = true;
     message.textContent = action === 'test' ? '正在测试连通性…' : '';
-    input.disabled = $('#quarkSave').disabled = $('#quarkTest').disabled = $('#quarkUnbind').disabled = true;
+    input.disabled = field('Save').disabled = field('Test').disabled = field('Unbind').disabled = true;
     const options = { cache: 'no-store', redirect: 'error' };
     if (action !== 'read') options.method = 'POST';
     if (action === 'save') {
       options.headers = { 'Content-Type': 'application/json' };
-      const cookie = input.value.replace(/; *[\r\n][ \r\n]*/g, '; ')
+      const cookie = (supplied ?? input.value).replace(/; *[\r\n][ \r\n]*/g, '; ')
         .replace(/[\r\n]/g, '').replace(/^ *cookie: */i, '');
       options.body = JSON.stringify({ cookie });
     }
     input.value = '';
     try {
       const suffix = action === 'test' || action === 'unbind' ? '/' + action : '';
-      const response = await fetch('/api/account/quark' + suffix, options);
+      const response = await fetch(endpoint + suffix, options);
       if (!response.ok) {
         message.textContent = response.status === 400 ? '请填写有效的 Cookie，最多 16384 个字符。' : '操作失败，请重试。';
         return;
@@ -589,11 +682,11 @@ function initQuarkAccount() {
         return;
       }
       bound = data.bound;
-      $('#quarkAccountBtn span').hidden = !bound;
-      $('#quarkStatus').textContent = bound ? '已绑定 · 更新于 ' + new Date(data.updated_at).toLocaleString() : '未绑定';
+      badge.hidden = !bound;
+      field('Status').textContent = bound ? '已绑定 · 更新于 ' + new Date(data.updated_at).toLocaleString() : '未绑定';
       if (action !== 'read') {
         if (!bound) {
-          const locked = new Set(data.quark_sources);
+          const locked = new Set(hifini ? data.hifini_sources : data.quark_sources);
           renderSources(sources.filter(src => !locked.has(src.id)), true);
         }
         try {
@@ -602,37 +695,41 @@ function initQuarkAccount() {
           message.textContent = '账号状态已更新，音源刷新失败，请刷新页面。';
           return;
         }
+        if (hifini) {
+          message.textContent = bound ? '已保存绑定，可在音源列表中选择 HiFiNi。' : '已清除本机 HiFiNi 凭据。';
+          return;
+        }
         panel.close();
         const count = data.quark_sources.length;
         toast(bound ? '已保存夸克绑定，' + count + ' 个音源已解锁' : '已清除本机凭据，' + count + ' 个夸克音源已锁定');
       }
     } catch {
       message.textContent = '无法连接本机服务，请重试。';
-      if (action === 'read') $('#quarkStatus').textContent = '绑定状态未知';
+      if (action === 'read') field('Status').textContent = '绑定状态未知';
     } finally {
       delete options.body;
-      busy = input.disabled = $('#quarkSave').disabled = false;
-      $('#quarkTest').disabled = $('#quarkUnbind').disabled = !bound;
+      login.disabled = busy = input.disabled = field('Save').disabled = false;
+      field('Test').disabled = field('Unbind').disabled = !bound;
     }
   }
-  $('#quarkAccountBtn').onclick = () => {
-    panel.showModal();
-    account('read');
-  };
-  $('#quarkClose').onclick = () => panel.close();
-  panel.onclose = () => {
+  $('#quarkAccountBtn').addEventListener('click', () => account('read'));
+  panel.addEventListener('close', () => {
+    waiting = false;
     input.value = '';
-    $('#quarkManual').open = false;
-  };
-  $('#quarkSave').onclick = () => account('save');
-  $('#quarkTest').onclick = () => account('test');
-  $('#quarkUnbind').onclick = () => account('unbind');
+    field('Manual').open = false;
+  });
+  field('Save').onclick = () => account('save');
+  field('Test').onclick = () => account('test');
+  field('Unbind').onclick = () => account('unbind');
   input.onkeydown = event => {
     if (event.key === 'Enter' && !event.isComposing) account('save');
   };
   account('read');
 }
-initQuarkAccount();
+$('#quarkAccountBtn').onclick = () => $('#quarkAccountPanel').showModal();
+$('#quarkClose').onclick = () => $('#quarkAccountPanel').close();
+initAccount('quark');
+initAccount('hifini');
 
 function refreshSourceSettings() {
   const list = $('#sourcePriority');
@@ -1048,6 +1145,19 @@ function setStatus(busy, text) {
 /* ------------------------------------------------------------------ */
 /* result rows                                                         */
 /* ------------------------------------------------------------------ */
+function updateThreadButton(row, track) {
+  const button = row.querySelector('.hifini-thread');
+  const url = track.source_page_url;
+  const valid = typeof url === 'string' && /^https:\/\/www\.hifini\.com\.cn\/thread-[1-9][0-9]{0,17}\.htm$/.test(url);
+  button.hidden = !valid;
+  button.onclick = valid ? event => {
+    event.stopPropagation();
+    if (windowHost) windowHost.postMessage({ kind: 'open-hifini-thread', url });
+    else window.open(url, '_blank', 'noopener,noreferrer');
+  } : null;
+  row.querySelector('.a-dl').hidden = track.source_id === 'HiFiNiMusicClient';
+}
+
 function createTrackRow(t, { play, download, rank }) {
   const li = document.createElement('li');
   li.className = 'row';
@@ -1059,6 +1169,7 @@ function createTrackRow(t, { play, download, rank }) {
     <div class="r-title">
       <div class="name">${esc(t.song_name)}</div>
       <div class="artist">${esc(t.singers)}</div>
+      <button type="button" class="hifini-thread" hidden>原帖</button>
       <button type="button" class="recording-source-button" hidden></button>
     </div>
     <div class="r-album">${esc(t.album) || '—'}</div>
@@ -1073,6 +1184,7 @@ function createTrackRow(t, { play, download, rank }) {
       <button type="button" class="a-play" title="播放" aria-label="播放">${ICON_PLAY}</button>
       <button type="button" class="a-dl" title="下载" aria-label="下载">${ICON_DL}</button>
     </div>`;
+  updateThreadButton(li, t);
   if (Number.isInteger(rank)) {
     const badge = document.createElement('span');
     badge.className = 'daily-rank';
@@ -1190,6 +1302,7 @@ function updateRecordingRow(group) {
   const row = group.row;
   if (!row) return;
   const track = rowSource(group);
+  updateThreadButton(row, track);
   const source = row.querySelector('.r-src .tag');
   source.textContent = source.title = recordingSourceName(track);
   row.querySelector('.r-album').textContent = track.album || '—';
@@ -1449,6 +1562,7 @@ function syncActivityClasses() {
   const playing = playbackElements.some(media => !media.paused && !media.ended);
   document.body.classList.toggle('is-playing', playing);
   document.body.classList.toggle('window-hidden', document.hidden);
+  syncStagePlayback(playing);
   if (playing) resumeAudioContext();
   else scheduleAudioSuspend();
 }
@@ -1670,6 +1784,27 @@ normToggle.onchange = () => {
   toast(loudnessEnabled ? '已开启音量均衡' : '已关闭音量均衡');
 };
 
+let eqFilters = [];
+let sleepGain = null;
+
+function applyEqBands(enabled, gains) {
+  if (!eqFilters.length || !audioCtx) return;
+  const now = audioCtx.currentTime;
+  eqFilters.forEach((filter, index) => {
+    const target = enabled ? Number(gains?.[index] || 0) : 0;
+    filter.gain.setTargetAtTime(Math.max(-12, Math.min(12, target)), now, 0.02);
+  });
+}
+
+function setSleepFadeGain(value, duration = 0) {
+  if (!sleepGain || !audioCtx) return;
+  const now = audioCtx.currentTime;
+  const target = Math.max(0, Math.min(1, Number(value)));
+  sleepGain.cancelScheduledValues(now);
+  sleepGain.setValueAtTime(duration ? sleepGain.value : target, now);
+  if (duration > 0) sleepGain.linearRampToValueAtTime(target, now + duration);
+}
+
 function ensureAudioGraph() {
   if (audioCtx) return;
   const AC = window.AudioContext || window.webkitAudioContext;
@@ -1679,9 +1814,21 @@ function ensureAudioGraph() {
   const transport = audioCtx.createGain();
   transportGain = transport.gain;
   masterGain.gain.value = volume;
+  const eqFreqs = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+  eqFilters = eqFreqs.map((freq, index) => {
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = index === 0 ? 'lowshelf' : index === eqFreqs.length - 1 ? 'highshelf' : 'peaking';
+    filter.frequency.value = freq;
+    if (filter.type === 'peaking') filter.Q.value = 1.4;
+    filter.gain.value = 0;
+    return filter;
+  });
+  const sleepNode = audioCtx.createGain();
+  sleepNode.gain.value = 1;
+  sleepGain = sleepNode.gain;
   analyser = audioCtx.createAnalyser();
-  analyser.fftSize = 128;
-  analyser.smoothingTimeConstant = 0.8;
+  analyser.fftSize = 2048;
+  analyser.smoothingTimeConstant = 0.35;
   for (const media of playbackElements) {
     const normGain = audioCtx.createGain();
     normGain.gain.value = 1;
@@ -1691,14 +1838,25 @@ function ensureAudioGraph() {
     audioCtx.createMediaElementSource(media).connect(normGain).connect(gain).connect(masterGain);
     trackGains.set(media, gain.gain);
   }
-  masterGain.connect(transport).connect(analyser);
+  let head = masterGain;
+  for (const filter of eqFilters) {
+    head.connect(filter);
+    head = filter;
+  }
+  head.connect(sleepNode).connect(transport).connect(analyser);
   analyser.connect(audioCtx.destination);
+  if (typeof getEqConfig === 'function') {
+    const cfg = getEqConfig();
+    applyEqBands(cfg.enabled, cfg.gains);
+  }
   vizData = new Uint8Array(analyser.frequencyBinCount);
   syncVisualizer();
 }
 
 function streamUrl(track) {
-  return track.local_id ? `/api/local/audio/${track.local_id}` : `/api/stream/${track.token}`;
+  if (track.local_id) return `/api/local/audio/${track.local_id}`;
+  if (track.webdav_id) return `/api/webdav/audio/${track.webdav_id}`;
+  return `/api/stream/${track.token}`;
 }
 
 function releaseMedia(media) {
@@ -2037,7 +2195,8 @@ function updateCrossfade() {
 
   fillUpcomingTracks();
   const upcoming = firstUpcomingTrack();
-  if (crossfade || !upcoming?.track || upcoming.starting || upcoming.skipBlend || pauseTimer) return;
+  if (crossfade || !upcoming?.track || upcoming.starting || upcoming.skipBlend || pauseTimer ||
+      (typeof isSleepTrackEndPending === 'function' && isSleepTrackEndPending())) return;
   if ((upcoming.track.local_id || upcoming.track.token) === currentToken) return;
   const remaining = (audio.duration - audio.currentTime) / audio.playbackRate;
   if (!Number.isFinite(remaining) || remaining < 0.5 || remaining > crossfadeSeconds) return;
@@ -2096,7 +2255,10 @@ function resetCoverAmbient() {
     const style = document.documentElement.style;
     style.removeProperty('--ambient-a');
     style.removeProperty('--ambient-b');
+    style.removeProperty('--ambient-c');
+    style.removeProperty('--ambient-d');
   } catch {}
+  typeof syncStageFluidColors === 'function' && syncStageFluidColors();
 }
 
 function applyCoverAmbient(img) {
@@ -2125,25 +2287,86 @@ function applyCoverAmbient(img) {
       bin.rgb[2] += b * weight;
       bins.set(key, bin);
     }
-    if (!bins.size) return resetCoverAmbient();
     const ranked = [...bins.values()].sort((a, b) => b.score - a.score);
-    const first = ranked[0];
-    const second = ranked.find(bin => {
-      const distance = Math.abs(bin.key - first.key);
-      return distance >= 2 && distance <= 10;
-    });
+    const selected = [];
+    for (const bin of ranked) {
+      if (selected.every(other => {
+        const distance = Math.abs(bin.key - other.key);
+        return distance >= 2 && distance <= 10;
+      })) selected.push(bin);
+      if (selected.length === 4) break;
+    }
     function color(bin) {
       const rgb = bin.rgb.map(channel => channel / bin.score);
       const light = (Math.max(...rgb) + Math.min(...rgb)) / 2;
       const shift = Math.max(102, Math.min(156, light)) - light;
-      return rgb.map(channel => Math.round(channel + shift)).join(',');
+      return rgb.map(channel => Math.round(channel + shift));
+    }
+    // Tint missing hues with the dominant color, keeping neutral covers cool.
+    const palette = selected.map(color);
+    const shadows = [[87,104,133], [72,56,100], [36,78,91], [49,43,77]];
+    while (palette.length < 4) {
+      const base = shadows[palette.length];
+      palette.push(palette[0]
+        ? base.map((v, i) => Math.round(.65 * v + .35 * palette[0][i]))
+        : base);
     }
     const style = document.documentElement.style;
-    style.setProperty('--ambient-a', color(first));
-    style.setProperty('--ambient-b', second ? color(second) : '255,180,107');
+    style.setProperty('--ambient-a', palette[0].join(','));
+    style.setProperty('--ambient-b', palette[1].join(','));
+    style.setProperty('--ambient-c', palette[2].join(','));
+    style.setProperty('--ambient-d', palette[3].join(','));
   } catch {
-    resetCoverAmbient();
+    return resetCoverAmbient();
   }
+  typeof syncStageFluidColors === 'function' && syncStageFluidColors();
+}
+
+function setNowPlayingCover(url, token, track) {
+  const cv = $('#npCover');
+  if (!url) {
+    if (token === currentToken && track === currentTrack) resetCoverAmbient();
+    return;
+  }
+  const img = new Image();
+  img.onload = () => {
+    if (token !== currentToken || track !== currentTrack) return;
+    cv.replaceChildren(img);
+    syncStageTrack();
+    applyCoverAmbient(img);
+  };
+  img.onerror = () => {
+    if (token === currentToken && track === currentTrack) resetCoverAmbient();
+  };
+  img.src = url;
+}
+
+function updateMediaSessionMetadata(t, coverPath = '') {
+  if (!navigator.mediaSession || typeof MediaMetadata !== 'function' || !t) return;
+  const artwork = [];
+  if (coverPath) {
+    try {
+      artwork.push({ src: new URL(coverPath, location.origin).href, sizes: '512x512', type: 'image/jpeg' });
+    } catch { /* Ignore invalid cover URL. */ }
+  }
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: t.song_name || '未知曲目',
+    artist: t.singers || '未知艺人',
+    album: t.album || '',
+    artwork
+  });
+}
+
+function updateMediaSessionPosition() {
+  if (!navigator.mediaSession || typeof navigator.mediaSession.setPositionState !== 'function') return;
+  if (!currentTrack || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+  try {
+    navigator.mediaSession.setPositionState({
+      duration: audio.duration,
+      playbackRate: audio.playbackRate || 1,
+      position: Math.max(0, Math.min(audio.duration, audio.currentTime || 0))
+    });
+  } catch { /* Ignore transient MediaSession state errors. */ }
 }
 
 function loadPlaybackSource(t, attempt, prepared = false, keepUpcoming = false) {
@@ -2160,9 +2383,10 @@ function loadPlaybackSource(t, attempt, prepared = false, keepUpcoming = false) 
   attempt.trackFade = crossfade?.manual ? crossfade.duration : 0;
   if (attempt.trackFade) attempt.fadeIn = false;
   const previousGroup = recordingByTrack.get(currentTrack);
-  const token = t.local_id || t.token;
+  const token = t.local_id || t.webdav_id || t.token;
+  const isDirectStream = Boolean(t.local_id || t.webdav_id);
   attempt.attempted.add(token);
-  if (!t.local_id) {
+  if (!isDirectStream) {
     attempt.failedSources ??= new Set();
     attempt.failedSources.add(upcomingSourceKey(t));
   }
@@ -2202,18 +2426,11 @@ function loadPlaybackSource(t, attempt, prepared = false, keepUpcoming = false) 
   bindCollect(collect, t);
   collect.hidden = false;
   const cv = $('#npCover');
-  cv.innerHTML = `<div class="np-cover-fallback">♪</div>`;
-  if (t.cover_url) {
-    const img = new Image();
-    img.onload = () => {
-      if (token !== currentToken || t !== currentTrack) return;
-      cv.replaceChildren(img);
-      applyCoverAmbient(img);
-    };
-    img.onerror = () => {
-      if (token === currentToken && t === currentTrack) resetCoverAmbient();
-    };
-    img.src = `/api/cover/${token}`;
+  cv.innerHTML = '<span class="np-cover-fallback">♪</span>';
+  syncStageTrack();
+  const initialCover = !isDirectStream && t.cover_url ? `/api/cover/${token}` : '';
+  if (initialCover) {
+    setNowPlayingCover(initialCover, token, t);
   } else {
     resetCoverAmbient();
   }
@@ -2225,11 +2442,15 @@ function loadPlaybackSource(t, attempt, prepared = false, keepUpcoming = false) 
   if (previousGroup && previousGroup !== group) updateRecordingRow(previousGroup);
   if (group) updateRecordingRow(group);
 
-  if (navigator.mediaSession && typeof MediaMetadata === 'function') {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: t.song_name, artist: t.singers, album: t.album || '' });
+  updateMediaSessionMetadata(t, initialCover);
+  if (t.local_id) {
+    resetLyrics();
+    if (typeof loadLocalTrackMetadata === 'function') loadLocalTrackMetadata(t, token);
+  } else if (t.webdav_id) {
+    resetLyrics();
+  } else {
+    loadLyrics(token);
   }
-  if (t.local_id) resetLyrics();
-  else loadLyrics(token);
   if (prepared) {
     updateDuration();
     updatePlaybackTime();
@@ -2243,6 +2464,7 @@ function loadPlaybackSource(t, attempt, prepared = false, keepUpcoming = false) 
     }
   }
   syncDesktopPlayback();
+  typeof loadTrackWaveform === 'function' && loadTrackWaveform(t, token);
   typeof syncCommentEntry === 'function' && syncCommentEntry(t, attempt.queueEntry || null);
 }
 
@@ -2330,7 +2552,8 @@ function resetCurrentTrack() {
   $('#player').dataset.empty = 'true';
   $('#npTitle').textContent = '未在播放';
   $('#npArtist').textContent = '选择一首歌开始';
-  $('#npCover').innerHTML = '<div class="np-cover-fallback">♪</div>';
+  $('#npCover').innerHTML = '<span class="np-cover-fallback">♪</span>';
+  syncStageTrack();
   resetCoverAmbient();
   $('#nowFavorite').hidden = $('#nowCollect').hidden = true;
   typeof syncCommentEntry === 'function' && syncCommentEntry(null, null);
@@ -2419,8 +2642,23 @@ windowHost?.addEventListener('message', ({ data }) => {
 });
 
 if (navigator.mediaSession) {
-  for (const [action, handler] of Object.entries({ play: resumePlayback, pause: pausePlayback,
-    previoustrack: () => step(-1), nexttrack: () => step(1) })) {
+  for (const [action, handler] of Object.entries({
+    play: resumePlayback,
+    pause: pausePlayback,
+    previoustrack: () => step(-1),
+    nexttrack: () => step(1),
+    seekto: details => {
+      if (details && Number.isFinite(details.seekTime)) seekPlayback(details.seekTime);
+    },
+    seekbackward: details => {
+      seekPlayback(Math.max(0, (audio.currentTime || 0) - (details?.seekOffset || 10)));
+    },
+    seekforward: details => {
+      if (Number.isFinite(audio.duration)) {
+        seekPlayback(Math.min(audio.duration, (audio.currentTime || 0) + (details?.seekOffset || 10)));
+      }
+    }
+  })) {
     try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* The host may omit some media actions. */ }
   }
 }
@@ -2428,7 +2666,8 @@ const playMode = $('#playMode');
 const modeNames = { order: '顺序播放', repeat: '循环播放', single: '单曲循环', shuffle: '随机播放' };
 const modeOrder = Object.keys(modeNames);
 function syncAudioRepeat() {
-  audio.loop = playMode.value === 'single' && !playbackQueue?.playNext.length;
+  const sleepStop = typeof isSleepTrackEndPending === 'function' && isSleepTrackEndPending();
+  audio.loop = !sleepStop && playMode.value === 'single' && !playbackQueue?.playNext.length;
 }
 function setPlayMode(mode) {
   playMode.value = mode;
@@ -2541,18 +2780,26 @@ onActiveAudio('ended', () => {
   if (pauseTimer) {
     cancelPauseFade();
     syncPlayIcon(false);
+  } else if (typeof consumeSleepOnTrackEnd === 'function' && consumeSleepOnTrackEnd()) {
+    syncPlayIcon(false);
   } else if (!audio.loop) step(1, true);
 });
-onActiveAudio('play', () => syncPlayIcon(true));
+onActiveAudio('play', () => { syncPlayIcon(true); updateMediaSessionPosition(); });
 onActiveAudio('pause', () => {
   finishCrossfade();
   if (!audio.ended) stopUpcomingBlend();
   syncPlayIcon(false);
+  updateMediaSessionPosition();
 });
+onActiveAudio('seeked', updateMediaSessionPosition);
+onActiveAudio('ratechange', updateMediaSessionPosition);
 onActiveAudio('seeking', () => { if (!crossfade?.manual) finishCrossfade(); stopUpcomingBlend(); });
 onActiveAudio('ratechange', () => { if (!crossfade?.manual) finishCrossfade(); cancelUpcomingTrack(); });
 onActiveAudio('error', () => { if (audio.error && playbackAttempt) retryPlayback(playbackAttempt); });
 onActiveAudio('playing', markPlaying);
+onActiveAudio('ended', syncVisualizer);
+onActiveAudio('waiting', syncVisualizer);
+onActiveAudio('emptied', syncVisualizer);
 onActiveAudio('canplay', () => clearPlaybackLoadTimer(playbackAttempt));
 onActiveAudio('loadeddata', () => clearPlaybackLoadTimer(playbackAttempt));
 
@@ -2573,6 +2820,7 @@ function updateDuration() {
     playbackAttempt.resumeAt = 0;
     if (Number.isFinite(audio.duration)) audio.currentTime = Math.min(resumeAt, Math.max(0, audio.duration - .25));
   }
+  updateMediaSessionPosition();
 }
 onActiveAudio('loadedmetadata', updateDuration);
 let urgentToken=null;
@@ -2591,6 +2839,7 @@ function updatePlaybackTime() {
   const p = d ? (c / d) * 100 : 0;
   $('#seekFill').style.width = p + '%';
   $('#seekKnob').style.left = p + '%';
+  typeof drawSeekWaveform === 'function' && drawSeekWaveform(d ? c / d : 0);
   syncLyric(c);
 }
 onActiveAudio('timeupdate', () => { updatePlaybackTime(); updateCrossfade(); });
@@ -2601,6 +2850,7 @@ function seekPlayback(time) {
   finishCrossfade();
   stopUpcomingBlend();
   audio.currentTime = time;
+  syncLyric(audio.currentTime, true);
 }
 
 dragControl($('#seekTrack'), (ratio) => seekPlayback(ratio * audio.duration));
@@ -2631,28 +2881,51 @@ function dragControl(track, onSet) {
 const vizCanvas = $('#viz');
 const vizCtx = vizCanvas.getContext('2d');
 const vizKey = 'soundtrack.viz.enabled';
-let vizEnabled = true;
-try { vizEnabled = localStorage.getItem(vizKey) !== 'false'; } catch { /* Session only. */ }
+const vizStyleKey = 'soundtrack.viz.style';
+const vizNames = {
+  symmetric: '对称双翼', aurora: '极光双曲线', led: '复古 LED 格栅',
+  lines: '极简星轨细线', off: '关闭节能'
+};
+const vizStyles = Object.keys(vizNames);
+let vizStyle = 'symmetric';
+try {
+  const saved = localStorage.getItem(vizStyleKey);
+  if (vizStyles.includes(saved)) vizStyle = saved;
+  else if (localStorage.getItem(vizKey) === 'false') vizStyle = 'off';
+} catch { /* Session only. */ }
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let vizVisible = false;
 let vizTimer = null;
 let vizPainted = false;
 let vizScale = 0;
-let vizGradient;
+let vizGradient, auroraGradient;
+const levels = new Float32Array(88);
+const peaks = new Float32Array(levels.length);
+const holds = new Uint8Array(levels.length);
+const edges = new Float32Array(levels.length + 1);
+let mappedBins = 0;
+
+function nextVizStyle() {
+  return vizStyles[(vizStyles.indexOf(vizStyle) + 1) % vizStyles.length];
+}
 
 function updateVizTitle() {
-  vizCanvas.title = vizEnabled ? '点击关闭频谱以节能' : '已关闭频谱以节能 · 点击开启';
-  vizCanvas.setAttribute('aria-pressed', String(vizEnabled));
+  vizCanvas.title = `频谱 · ${vizNames[vizStyle]}，点击切换至${vizNames[nextVizStyle()]}`;
+  vizCanvas.setAttribute('aria-label', vizCanvas.title);
+  vizCanvas.setAttribute('aria-pressed', String(vizStyle !== 'off'));
 }
 vizCanvas.setAttribute('role', 'button');
-vizCanvas.setAttribute('aria-label', '频谱');
 vizCanvas.tabIndex = 0;
 updateVizTitle();
 vizCanvas.addEventListener('click', () => {
-  vizEnabled = !vizEnabled;
-  try { localStorage.setItem(vizKey, String(vizEnabled)); } catch { /* Session only. */ }
+  vizStyle = nextVizStyle();
+  try {
+    localStorage.setItem(vizStyleKey, vizStyle);
+    localStorage.setItem(vizKey, String(vizStyle !== 'off'));
+  } catch { /* Session only. */ }
   updateVizTitle();
   syncVisualizer();
+  toast('频谱 · ' + vizNames[vizStyle]);
 });
 vizCanvas.addEventListener('keydown', event => {
   if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -2661,8 +2934,32 @@ vizCanvas.addEventListener('keydown', event => {
   if (!event.repeat) vizCanvas.click();
 });
 
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  if (resizeTimer === null) {
+    document.body.classList.add('is-resizing');
+    syncVisualizer();
+  }
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    resizeTimer = null;
+    document.body.classList.remove('is-resizing');
+    syncStageFluid();
+    syncVisualizer();
+    if (typeof drawSeekWaveform === 'function') {
+      drawSeekWaveform(audio.duration ? audio.currentTime / audio.duration : 0, true);
+    }
+  }, 180);
+});
+
 function syncVisualizer() {
-  const active = vizEnabled && analyser && vizVisible && !document.hidden && !reducedMotion.matches &&
+  // Keep the last frame while the window is changing size.
+  if (document.body.classList.contains('is-resizing')) {
+    clearTimeout(vizTimer);
+    vizTimer = null;
+    return;
+  }
+  const active = vizStyle !== 'off' && vizCtx && analyser && vizVisible && !document.hidden && !reducedMotion.matches &&
     !audio.paused && !audio.ended && audio.readyState >= 3;
   if (!active) {
     if (vizTimer !== null) {
@@ -2670,7 +2967,10 @@ function syncVisualizer() {
       vizTimer = null;
     }
     if (vizPainted) {
-      vizCtx.clearRect(0, 0, vizCanvas.width, vizCanvas.height);
+      vizCtx.clearRect(0, 0, 220, 44);
+      levels.fill(0);
+      peaks.fill(0);
+      holds.fill(0);
       vizPainted = false;
     }
     return;
@@ -2683,6 +2983,122 @@ function syncVisualizer() {
   }, searchES ? 100 : 66);
 }
 
+function sampleVizBands() {
+  analyser.getByteFrequencyData(vizData);
+  if (mappedBins !== vizData.length) {
+    mappedBins = vizData.length;
+    // Log spacing with a low-end offset to spread out the first few FFT bins.
+    const limit = (mappedBins - 1) * 0.72;
+    for (let i = 0; i < edges.length; i++) {
+      edges[i] = 8 * Math.expm1(Math.log1p(limit / 8) * i / levels.length);
+    }
+  }
+  for (let i = 0; i < levels.length; i++) {
+    const start = Math.floor(edges[i]);
+    const end = Math.max(start + 1, Math.floor(edges[i + 1]));
+    let power = 0;
+    for (let j = start; j < end; j++) power += vizData[j] ** 2;
+    let amplitude = Math.sqrt(power / (end - start));
+    if (edges[i + 1] - edges[i] < 1 && start + 1 < mappedBins) {
+      amplitude += (vizData[start + 1] - amplitude) * (edges[i] - start);
+    }
+    const gain = 0.86 + 0.68 * i / levels.length;
+    const target = Math.min(1, (amplitude / 255) ** 0.78 * gain);
+    levels[i] += (target - levels[i]) * (target > levels[i] ? 0.62 : 0.26);
+    if (levels[i] >= peaks[i]) {
+      peaks[i] = levels[i];
+      holds[i] = 4;
+    } else if (holds[i]) holds[i]--;
+    else peaks[i] = Math.max(levels[i], peaks[i] - 0.035);
+  }
+}
+
+function drawSymmetric(ctx) {
+  ctx.beginPath();
+  for (let i = -21; i <= 21; i++) {
+    const half = 1.6 + levels[Math.abs(i) * 4] * 16;
+    ctx.roundRect(108.4 + i * 5, 22 - half, 3.2, half * 2, 1.6);
+  }
+  ctx.fill();
+  ctx.beginPath();
+  for (let i = -21; i <= 21; i++) {
+    const y = 4 + peaks[Math.abs(i) * 4] * 16;
+    const x = 108.5 + i * 5;
+    ctx.roundRect(x, 21.4 - y, 3, 1.2, 0.6);
+    ctx.roundRect(x, 21.4 + y, 3, 1.2, 0.6);
+  }
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,244,217,.52)';
+  ctx.fill();
+}
+
+function drawAurora(ctx) {
+  ctx.strokeStyle = ctx.fillStyle = auroraGradient;
+  ctx.lineWidth = 1.2;
+  for (let layer = 0; layer < 3; layer++) {
+    ctx.beginPath();
+    for (let sign = -1; sign <= 1; sign += 2) {
+      ctx.moveTo(0, 22);
+      let y = 22;
+      for (let i = 1; i <= 22; i++) {
+        const k = (i - 1) * 4 + layer;
+        const energy = (levels[k] + levels[k + 1]) / 2;
+        const next = 22 + sign * (2 + energy * (18 - layer * 4));
+        const mid = i * 10 - 5;
+        ctx.bezierCurveTo(mid, y, mid, next, i * 10, next);
+        y = next;
+      }
+      ctx.lineTo(220, 22);
+    }
+    ctx.globalAlpha = 0.12;
+    ctx.fill();
+    ctx.globalAlpha = 0.8 - layer * 0.18;
+    ctx.stroke();
+  }
+}
+
+function drawLed(ctx) {
+  for (let pass = 0; pass < 3; pass++) {
+    ctx.beginPath();
+    for (let i = 0; i < 32; i++) {
+      const k = Math.floor(i * levels.length / 32);
+      const peak = Math.round(peaks[k] * 9);
+      const first = pass === 2 ? peak : 0;
+      const last = pass === 0 ? 9 : pass === 1 ? Math.round(levels[k] * 9) : peak;
+      for (let row = first; row <= last; row++) {
+        ctx.roundRect(2 + i * 6.8, 39 - row * 4, 5.2, 2.6, 0.9);
+      }
+    }
+    ctx.globalAlpha = pass === 0 ? 0.1 : pass === 1 ? 0.78 : 1;
+    ctx.fill();
+  }
+}
+
+function drawLines(ctx) {
+  ctx.strokeStyle = vizGradient;
+  ctx.lineWidth = 0.8;
+  ctx.globalAlpha = 0.48;
+  ctx.beginPath();
+  for (let i = 0; i < levels.length; i++) {
+    const x = 1.25 + i * 2.5;
+    ctx.moveTo(x, 42);
+    ctx.lineTo(x, 39 - levels[i] * 36);
+  }
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  for (let i = 0; i < levels.length; i++) {
+    const x = 1.25 + i * 2.5, y = 39 - levels[i] * 36;
+    ctx.moveTo(x + 1, y);
+    ctx.arc(x, y, 1, 0, Math.PI * 2);
+  }
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,250,234,.45)';
+  ctx.fill();
+}
+
+const vizDraw = { symmetric: drawSymmetric, aurora: drawAurora, led: drawLed, lines: drawLines };
+
 function renderVisualizer() {
   const ctx = vizCtx;
   const scale = Math.min(2, window.devicePixelRatio || 1);
@@ -2690,23 +3106,24 @@ function renderVisualizer() {
     vizScale = scale;
     vizCanvas.width = 220 * scale;
     vizCanvas.height = 44 * scale;
-    vizGradient = ctx.createLinearGradient(0, 0, vizCanvas.width, 0);
+    ctx.setTransform(vizCanvas.width / 220, 0, 0, vizCanvas.height / 44, 0, 0);
+    vizGradient = ctx.createLinearGradient(0, 0, 220, 0);
     vizGradient.addColorStop(0, '#FFB46B');
-    vizGradient.addColorStop(1, '#FF6B9D');
+    vizGradient.addColorStop(0.5, '#FF6B9D');
+    vizGradient.addColorStop(1, '#B69AFF');
+    auroraGradient = ctx.createLinearGradient(0, 0, 220, 0);
+    auroraGradient.addColorStop(0, '#FFB46B00');
+    auroraGradient.addColorStop(0.15, '#FFB46B');
+    auroraGradient.addColorStop(0.5, '#FF6B9D');
+    auroraGradient.addColorStop(0.85, '#B69AFF');
+    auroraGradient.addColorStop(1, '#B69AFF00');
   }
-  const { width, height } = vizCanvas;
-  ctx.clearRect(0, 0, width, height);
+  ctx.clearRect(0, 0, 220, 44);
   vizPainted = true;
-  analyser.getByteFrequencyData(vizData);
+  sampleVizBands();
   ctx.fillStyle = vizGradient;
-  const bars = 40;
-  const gap = 2 * scale;
-  const barWidth = (width - gap * (bars - 1)) / bars;
-  for (let i = 0; i < bars; i++) {
-    const a = vizData[Math.floor(i * vizData.length / bars)] / 255;
-    const barHeight = Math.max(2 * scale, a * height);
-    ctx.fillRect(i * (barWidth + gap), (height - barHeight) / 2, barWidth, barHeight);
-  }
+  vizDraw[vizStyle](ctx);
+  ctx.globalAlpha = 1;
 }
 
 new IntersectionObserver(([entry]) => {
@@ -3085,5 +3502,6 @@ initLibraryBackup();
 initQueuePanel();
 initAudioCache();
 initLyrics();
+initVinylStage();
 initRecommendations();
 loadSources().catch(() => setStatus(false, '无法加载音源，请刷新页面重试'));

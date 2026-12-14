@@ -32,6 +32,79 @@ let savingToPlaylist = false;
 let deletingPlaylist = null;
 let playlistImportRequest = null;
 
+let subsonicTimer;
+let subsonicLastFavorites;
+const subsonicThumbnails = new WeakMap();
+
+async function subsonicThumbnail(blob) {
+  if (!blob) return '';
+  if (subsonicThumbnails.has(blob)) return subsonicThumbnails.get(blob);
+  try {
+    const image = await createImageBitmap(blob, { resizeWidth: 144, resizeHeight: 144 });
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 144;
+    canvas.getContext('2d').drawImage(image, 0, 0, 144, 144);
+    image.close();
+    const url = canvas.toDataURL('image/jpeg', 0.7);
+    const thumbnail = url.length <= 24576 ? url : '';
+    subsonicThumbnails.set(blob, thumbnail);
+    return thumbnail;
+  } catch { return ''; }
+}
+
+function subsonicCover(record) {
+  try {
+    const url = new URL(record.cover_url || record.cover || record.picUrl);
+    if (/^https?:$/.test(url.protocol) && !url.username && !url.password && url.href.length <= 2048) {
+      return url.origin + url.pathname;
+    }
+  } catch {}
+  return '';
+}
+
+function subsonicTrack(track) {
+  const { song_name, singers, album, duration, netease_id, local_id, track_id } = track;
+  const summary = { song_name: song_name || track.title, singers: singers || track.artist,
+    album, duration, cover_url: subsonicCover(track), netease_id, local_id, track_id };
+  return Object.fromEntries(Object.entries(summary).filter(([, value]) =>
+    typeof value === 'number' || (typeof value === 'string' && !/^data:/i.test(value))));
+}
+
+function subsonicFavorites() {
+  const records = typeof favorites !== 'undefined' ? favorites :
+    typeof favoriteTracks !== 'undefined' ? favoriteTracks :
+    typeof likedTracks !== 'undefined' ? likedTracks : [];
+  if (Array.isArray(records)) return records;
+  if (records instanceof Map || records instanceof Set) return [...records.values()];
+  return Object.values(records || {});
+}
+
+function subsonicFavoriteKeys(records) {
+  return JSON.stringify(records.map(t => t.local_id || t.netease_id || t.track_id ||
+    [t.song_name || t.title, t.singers || t.artist, t.album]));
+}
+
+function syncSubsonicLibrary() {
+  clearTimeout(subsonicTimer);
+  subsonicTimer = setTimeout(async () => {
+    try {
+      if (!playlistsReady) return;
+      const records = subsonicFavorites();
+      const likes = records.map(subsonicTrack);
+      subsonicLastFavorites = subsonicFavoriteKeys(records);
+      const playlists = [];
+      for (const record of orderedPlaylists()) {
+        playlists.push({ id: record.id, title: record.title, cover_url: subsonicCover(record),
+          thumbnail: await subsonicThumbnail(record.coverBlob), tracks: record.tracks.map(subsonicTrack) });
+      }
+      await fetch('/api/subsonic/sync-library', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ favorites: likes, playlists })
+      });
+    } catch {}
+  }, 1200);
+}
+
 function openPlaylistsDatabase() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('soundtrack-library', 1);
@@ -115,6 +188,7 @@ function applyPlaylistChange(playlist) {
 }
 
 function renderPlaylistCards() {
+  syncSubsonicLibrary();
   const playlists = orderedPlaylists();
   const cards = playlists.map(playlist => {
     const card = document.createElement('button');
@@ -379,11 +453,183 @@ function bindCollect(button, track) {
   button.onclick = () => openPlaylistPicker(track);
 }
 
+function downloadTextFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function safeExportName(title, ext) {
+  const clean = String(title || 'playlist').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'playlist';
+  return `${clean}.${ext}`;
+}
+
+function exportPlaylistAsM3u8(playlist) {
+  if (!playlist?.tracks?.length) { toast('当前歌单为空，无法导出'); return; }
+  const lines = ['#EXTM3U', `#PLAYLIST:${playlist.title || '声轨歌单'}`];
+  for (const t of playlist.tracks) {
+    const secs = typeof durationSeconds === 'function' ? durationSeconds(t.duration) : -1;
+    const label = `${t.singers || '未知艺人'} - ${t.song_name || '未知曲目'}`;
+    lines.push(`#EXTINF:${secs > 0 ? secs : -1},${label}`);
+    lines.push(t.file_name || `${label}.mp3`);
+  }
+  downloadTextFile(safeExportName(playlist.title, 'm3u8'), '\uFEFF' + lines.join('\r\n') + '\r\n', 'audio/x-mpegurl;charset=utf-8');
+  toast(`已导出 M3U8 歌单（${playlist.tracks.length} 首）`);
+}
+
+function exportPlaylistAsCsv(playlist) {
+  if (!playlist?.tracks?.length) { toast('当前歌单为空，无法导出'); return; }
+  const escCell = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const rows = [['歌名', '歌手', '专辑', '时长', '来源'].map(escCell).join(',')];
+  for (const t of playlist.tracks) {
+    rows.push([t.song_name || '', t.singers || '', t.album || '', t.duration || '', t.source_label || t.source_id || ''].map(escCell).join(','));
+  }
+  downloadTextFile(safeExportName(playlist.title, 'csv'), '\uFEFF' + rows.join('\r\n') + '\r\n', 'text/csv;charset=utf-8');
+  toast(`已导出 CSV 歌单（${playlist.tracks.length} 首）`);
+}
+
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [], cell = '', inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') inQuotes = false;
+      else cell += ch;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell.trim()); cell = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell.trim()); cell = '';
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length || row.length) {
+    row.push(cell.trim());
+    if (row.some(Boolean)) rows.push(row);
+  }
+  return rows;
+}
+
+function parsePlaylistFileContent(filename, rawText) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const lower = filename.toLowerCase();
+  const baseTitle = filename.replace(/\.[^.]+$/, '').trim() || '导入歌单';
+  const tracks = [];
+  const seen = new Set();
+  const addTrack = (song_name, singers, album = '', duration = '') => {
+    const title = String(song_name || '').trim();
+    const artist = String(singers || '').trim() || '未知艺人';
+    if (!title) return;
+    const key = `${title.toLowerCase()}|${artist.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    tracks.push({ song_name: title, singers: artist, album: String(album || '').trim(), duration: String(duration || '').trim() });
+  };
+
+  if (lower.endsWith('.csv')) {
+    const rows = parseCsvRows(text);
+    if (!rows.length) return { title: baseTitle, tracks };
+    const head = rows[0].map(c => c.toLowerCase());
+    const findCol = keys => head.findIndex(h => keys.some(k => h === k || h.includes(k)));
+    let iTitle = findCol(['歌名', '歌曲', 'track', 'title', 'song_name', 'song', 'name']);
+    let iArtist = findCol(['歌手', '艺人', 'artist', 'singers', 'singer']);
+    let iAlbum = findCol(['专辑', 'album']);
+    let iDur = findCol(['时长', 'duration', 'time']);
+    const startRow = (iTitle >= 0 || iArtist >= 0) ? 1 : 0;
+    if (iTitle < 0) iTitle = 0;
+    if (iArtist < 0) iArtist = 1;
+    for (let i = startRow; i < rows.length && tracks.length < 500; i++) {
+      const r = rows[i];
+      addTrack(r[iTitle], r[iArtist], iAlbum >= 0 ? r[iAlbum] : '', iDur >= 0 ? r[iDur] : '');
+    }
+    return { title: baseTitle, tracks };
+  }
+
+  let playlistTitle = baseTitle;
+  let pendingExtinf = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#PLAYLIST:')) {
+      const custom = line.slice(10).trim();
+      if (custom) playlistTitle = custom;
+      continue;
+    }
+    if (line.startsWith('#EXTINF:')) {
+      const match = line.match(/^#EXTINF:\s*(-?\d+)\s*,(.*)$/);
+      if (match) {
+        const secs = Number(match[1]);
+        const label = match[2].trim();
+        const dur = secs > 0 ? `${String(Math.floor(secs / 3600)).padStart(2, '0')}:${String(Math.floor(secs / 60) % 60).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}` : '';
+        pendingExtinf = { label, dur };
+      }
+      continue;
+    }
+    if (line.startsWith('#')) continue;
+    if (tracks.length >= 500) break;
+    const sourceLabel = pendingExtinf?.label || line.replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').trim();
+    const dur = pendingExtinf?.dur || '';
+    pendingExtinf = null;
+    const parts = sourceLabel.split(/\s+-\s+/);
+    if (parts.length >= 2) addTrack(parts.slice(1).join(' - '), parts[0], '', dur);
+    else addTrack(sourceLabel, '未知艺人', '', dur);
+  }
+  return { title: playlistTitle, tracks };
+}
+
+async function importLocalPlaylistFile(file) {
+  if (!file) return;
+  if (file.size > 4 * 1024 * 1024) { toast('歌单文件过大（上限 4 MB）'); return; }
+  try {
+    const content = await file.text();
+    const parsed = parsePlaylistFileContent(file.name, content);
+    if (!parsed.tracks.length) {
+      toast('未在文件中解析出有效曲目');
+      return;
+    }
+    const id = crypto.randomUUID();
+    const saved = await changePlaylist(id, () => ({
+      id,
+      title: parsed.title.slice(0, 60),
+      order: Date.now(),
+      tracks: parsed.tracks
+    }));
+    applyPlaylistChange(saved);
+    $('#playlistImportDialog')?.close();
+    renderLibrary('playlist', saved);
+    toast(`已从文件导入歌单「${saved.title}」（${saved.tracks.length} 首）`);
+  } catch {
+    toast('歌单文件导入失败，请检查文件编码是否为 UTF-8');
+  }
+}
+
 async function initPlaylists() {
   initPlaylistImport();
   $('#createPlaylist').onclick = () => openPlaylistEditor();
   $('#editPlaylist').onclick = () => openPlaylistEditor(playlistRecords.get(openPlaylistId));
   $('#deletePlaylist').onclick = () => openPlaylistDeleteDialog(playlistRecords.get(openPlaylistId));
+  $('#exportPlaylistM3u8')?.addEventListener('click', () => exportPlaylistAsM3u8(playlistRecords.get(openPlaylistId)));
+  $('#exportPlaylistCsv')?.addEventListener('click', () => exportPlaylistAsCsv(playlistRecords.get(openPlaylistId)));
+  const localPlInput = $('#playlistImportFileInput');
+  $('#playlistImportFileBtn')?.addEventListener('click', () => localPlInput?.click());
+  localPlInput?.addEventListener('change', async () => {
+    const file = localPlInput.files?.[0];
+    localPlInput.value = '';
+    if (file) await importLocalPlaylistFile(file);
+  });
   $('#confirmPlaylistDelete').onclick = confirmPlaylistDelete;
   $('#playlistDeleteDialog').addEventListener('cancel', event => {
     if ($('#confirmPlaylistDelete').disabled) event.preventDefault();
@@ -440,6 +686,17 @@ async function initPlaylists() {
     for (const playlist of await loadPlaylists()) playlistRecords.set(playlist.id, playlist);
     renderPlaylistCards();
     playlistsReady = true;
+    syncSubsonicLibrary();
+    // Favorites can change in other views without a playlist render.
+    setInterval(() => {
+      try {
+        const snapshot = subsonicFavoriteKeys(subsonicFavorites());
+        if (snapshot !== subsonicLastFavorites) {
+          subsonicLastFavorites = snapshot;
+          syncSubsonicLibrary();
+        }
+      } catch {}
+    }, 3000);
     $('#createPlaylist').disabled = false;
     $('#importPlaylist').disabled = $('#sidebarImportPlaylist').disabled = false;
     $('#openBackup').disabled = false;

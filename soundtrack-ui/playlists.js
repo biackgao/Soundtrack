@@ -80,8 +80,24 @@ function subsonicFavorites() {
 }
 
 function subsonicFavoriteKeys(records) {
-  return JSON.stringify(records.map(t => t.local_id || t.netease_id || t.track_id ||
-    [t.song_name || t.title, t.singers || t.artist, t.album]));
+  return records.map(t => t.local_id || t.netease_id || t.track_id ||
+    [t.song_name || t.title, t.singers || t.artist, t.album]);
+}
+
+function subsonicFavoritesChanged(records) {
+  if (records.length !== subsonicLastFavorites?.length) return true;
+  for (let i = 0; i < records.length; i++) {
+    const t = records[i];
+    const key = t.local_id || t.netease_id || t.track_id;
+    const previous = subsonicLastFavorites[i];
+    if (key) {
+      if (key !== previous) return true;
+    } else if (!Array.isArray(previous) || previous[0] !== (t.song_name || t.title) ||
+               previous[1] !== (t.singers || t.artist) || previous[2] !== t.album) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function syncSubsonicLibrary() {
@@ -688,15 +704,14 @@ async function initPlaylists() {
     playlistsReady = true;
     syncSubsonicLibrary();
     // Favorites can change in other views without a playlist render.
-    setInterval(() => {
+    function checkFavorites() {
+      if (document.hidden || document.body.classList.contains('window-hidden')) return;
       try {
-        const snapshot = subsonicFavoriteKeys(subsonicFavorites());
-        if (snapshot !== subsonicLastFavorites) {
-          subsonicLastFavorites = snapshot;
-          syncSubsonicLibrary();
-        }
+        if (subsonicFavoritesChanged(subsonicFavorites())) syncSubsonicLibrary();
       } catch {}
-    }, 3000);
+    }
+    setInterval(checkFavorites, 8000);
+    document.addEventListener('visibilitychange', checkFavorites);
     $('#createPlaylist').disabled = false;
     $('#importPlaylist').disabled = $('#sidebarImportPlaylist').disabled = false;
     $('#openBackup').disabled = false;

@@ -1412,6 +1412,7 @@ internal static partial class SoundtrackLauncher
 
         protected override void OnFormClosed(FormClosedEventArgs args)
         {
+            if (wallpaperMode) SetWallpaperMode(false);
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaySettingsChanged;
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= WorkingAreaChanged;
             SetMediaKeys(false);

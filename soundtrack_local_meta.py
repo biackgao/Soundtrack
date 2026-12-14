@@ -204,11 +204,18 @@ def _fetch_remote_cover(title, artist, album, seconds):
         parts = urlsplit(url)
         if parts.scheme != 'https' or (parts.hostname or '').lower() not in COVER_HOSTS:
             return b'', '', found_album
-        r = requests.get(url, headers={'User-Agent': 'Soundtrack/1.8.0'}, timeout=(3, 6), allow_redirects=False)
-        if r.status_code == 200:
-            mime = _image_mime(r.content)
-            if mime:
-                return r.content, mime, found_album
+        with requests.get(url, headers={'User-Agent': 'Soundtrack/1.8.0'}, timeout=(3, 6),
+                          allow_redirects=False, stream=True) as r:
+            if r.status_code == 200:
+                data = bytearray()
+                for chunk in r.iter_content(chunk_size=65536):
+                    if len(data) + len(chunk) > MAX_COVER_BYTES:
+                        return b'', '', found_album
+                    data.extend(chunk)
+                image = bytes(data)
+                mime = _image_mime(image)
+                if mime:
+                    return image, mime, found_album
         return b'', '', found_album
     except Exception:
         return b'', '', ''

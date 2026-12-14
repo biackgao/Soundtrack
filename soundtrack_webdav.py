@@ -18,6 +18,8 @@ from soundtrack_secrets import WebDAVCredentialStore
 WEBDAV_ID = re.compile(r'wd-[0-9a-f]{24}')
 MAX_TRACKS = 500
 MAX_DEPTH = 3
+MAX_DIRS = 120
+MAX_DAV_BYTES = 4 * 1024 * 1024
 DAV_HEADERS = {'User-Agent': 'Soundtrack/1.8.0'}
 
 
@@ -37,6 +39,11 @@ def _normalize_config(body):
     root_path = '/' + str(body.get('root_path') or '').strip().lstrip('/')
     if '..' in root_path or len(root_path) > 256:
         raise ValueError('音乐目录路径无效')
+    if mode == 'webdav':
+        _dav_segments(parts.path)
+        _dav_segments(root_path)
+        if '?' in root_path or '#' in root_path:
+            raise ValueError('音乐目录路径无效')
     username = str(body.get('username') or '').strip()
     password = str(body.get('password') or '')
     if len(username) > 200 or len(password) > 500:
@@ -83,6 +90,32 @@ def _same_origin(base_url, target_url):
     return (a.scheme, a.hostname, a.port) == (b.scheme, b.hostname, b.port)
 
 
+def _dav_segments(path):
+    segments = []
+    for raw in path.split('/'):
+        if raw in ('', '.'):
+            continue
+        name = unquote(raw, errors='strict')
+        if (name in ('.', '..') or '/' in name or '\\' in name or '\x00' in name
+                or re.search(r'%[0-9a-fA-F]{2}', name)):
+            raise ValueError('音乐目录路径无效')
+        segments.append(name)
+    return tuple(segments)
+
+
+def _dav_target(base, current, href):
+    # Check before urljoin can remove literal parent segments.
+    _dav_segments(urlsplit(href).path)
+    target = urljoin(current, href)
+    parts = urlsplit(target)
+    root = _dav_segments(urlsplit(base).path)
+    path = _dav_segments(parts.path)
+    if (parts.username is not None or '\\' in target or not _same_origin(base, target)
+            or path[:len(root)] != root):
+        raise ValueError('音乐目录路径无效')
+    return target, path
+
+
 def _dav_auth(cfg):
     return (cfg['username'], cfg['password']) if cfg.get('username') else None
 
@@ -105,16 +138,16 @@ def test_connection(cfg):
             msg = (sub.get('error') or {}).get('message') or '账号或密码无效'
             return 'invalid', msg
         target = cfg['url'] + cfg.get('root_path', '') + '/'
-        r = requests.request(
-            'PROPFIND', target,
-            headers={**DAV_HEADERS, 'Depth': '0'},
-            auth=_dav_auth(cfg), timeout=(4, 8), allow_redirects=False
-        )
-        if r.status_code in (200, 207):
+        with requests.request(
+            'PROPFIND', target, headers={**DAV_HEADERS, 'Depth': '0'},
+            auth=_dav_auth(cfg), timeout=(4, 8), allow_redirects=False, stream=True
+        ) as r:
+            status = r.status_code
+        if status in (200, 207):
             return 'valid', 'WebDAV 连通正常'
-        if r.status_code in (401, 403):
+        if status in (401, 403):
             return 'invalid', '认证失败，请检查用户名与密码'
-        return 'error', f'WebDAV 返回状态码 {r.status_code}'
+        return 'error', f'WebDAV 返回状态码 {status}'
     except requests.Timeout:
         return 'timeout', '连接超时，请检查地址或网络'
     except requests.RequestException:
@@ -124,20 +157,28 @@ def test_connection(cfg):
 def _webdav_list_tracks(cfg):
     base_url = cfg['url'] + cfg.get('root_path', '') + '/'
     queue = [(base_url, 0)]
-    visited = {base_url.rstrip('/')}
+    visited = {_dav_segments(urlsplit(base_url).path)}
+    succeeded = False
     tracks = []
     auth = _dav_auth(cfg)
     while queue and len(tracks) < MAX_TRACKS:
         current_url, depth = queue.pop(0)
         try:
-            resp = requests.request(
-                'PROPFIND', current_url,
-                headers={**DAV_HEADERS, 'Depth': '1'},
-                auth=auth, timeout=(4, 10), allow_redirects=False
-            )
-            if resp.status_code not in (200, 207):
-                continue
-            root = ET.fromstring(resp.content)
+            with requests.request(
+                'PROPFIND', current_url, headers={**DAV_HEADERS, 'Depth': '1'},
+                auth=auth, timeout=(4, 10), allow_redirects=False, stream=True
+            ) as resp:
+                if resp.status_code not in (200, 207):
+                    continue
+                body = bytearray()
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if len(body) + len(chunk) > MAX_DAV_BYTES:
+                        raise ValueError('目录响应过大')
+                    body.extend(chunk)
+                root = ET.fromstring(body)
+                if root.tag.split('}')[-1].lower() != 'multistatus':
+                    continue
+                succeeded = True
         except Exception:
             continue
         for node in root.iter():
@@ -146,19 +187,21 @@ def _webdav_list_tracks(cfg):
             href_el = next((c for c in node if c.tag.lower().endswith('href')), None)
             if href_el is None or not href_el.text:
                 continue
-            full_url = urljoin(current_url, href_el.text.strip())
-            if not _same_origin(cfg['url'], full_url):
+            try:
+                full_url, segments = _dav_target(base_url, current_url, href_el.text.strip())
+            except ValueError:
                 continue
-            norm_url = full_url.rstrip('/')
-            if norm_url == current_url.rstrip('/'):
+            if segments in visited:
                 continue
-            is_dir = full_url.endswith('/') or any(
+            parts = urlsplit(full_url)
+            is_dir = parts.path.endswith('/') or any(
                 el.tag.lower().endswith('collection') for el in node.iter()
             )
             if is_dir:
-                if depth < MAX_DEPTH and norm_url not in visited:
-                    visited.add(norm_url)
-                    queue.append((norm_url + '/', depth + 1))
+                if depth < MAX_DEPTH and len(visited) < MAX_DIRS:
+                    visited.add(segments)
+                    directory = parts._replace(path=parts.path.rstrip('/') + '/', query='', fragment='')
+                    queue.append((directory.geturl(), depth + 1))
                 continue
             decoded_name = unquote(urlsplit(full_url).path.rsplit('/', 1)[-1])
             ext = Path(decoded_name).suffix.lower()
@@ -187,6 +230,8 @@ def _webdav_list_tracks(cfg):
             })
             if len(tracks) >= MAX_TRACKS:
                 break
+    if not succeeded:
+        raise ValueError('无法读取 WebDAV 目录')
     return tracks
 
 
@@ -238,6 +283,7 @@ def _subsonic_list_tracks(cfg, query=''):
 def configure_webdav(app):
     store = WebDAVCredentialStore()
     lock = threading.RLock()
+    _config_version = 0
     cache = {'tracks': [], 'by_id': {}, 'fetched_at': 0.0, 'sig': ''}
 
     def public_state():
@@ -254,6 +300,8 @@ def configure_webdav(app):
         }
 
     def clear_cache():
+        nonlocal _config_version
+        _config_version += 1
         cache['tracks'] = []
         cache['by_id'] = {}
         cache['fetched_at'] = 0.0
@@ -311,13 +359,14 @@ def configure_webdav(app):
     @app.get('/api/webdav/tracks')
     def webdav_tracks():
         local_request()
-        cfg, _ = store.get_config()
-        if not cfg:
-            return jsonify(error='尚未绑定私人云曲库'), 404
         query = (request.args.get('q') or '').strip()[:120]
         force = request.args.get('refresh') == '1'
-        sig = f"{cfg['mode']}|{cfg['url']}|{cfg.get('root_path', '')}|{query}"
         with lock:
+            cfg, _ = store.get_config()
+            if not cfg:
+                return jsonify(error='尚未绑定私人云曲库'), 404
+            version = _config_version
+            sig = (cfg['mode'], cfg['url'], cfg.get('root_path', ''), cfg.get('username', ''), query)
             if not force and cache['sig'] == sig and time.monotonic() - cache['fetched_at'] < 300:
                 return jsonify(tracks=cache['tracks'])
         try:
@@ -333,6 +382,8 @@ def configure_webdav(app):
             low = query.lower()
             public_rows = [t for t in public_rows if low in f"{t['song_name']} {t['singers']} {t['album']}".lower()]
         with lock:
+            if version != _config_version:
+                return jsonify(error='私人云曲库配置已更新，请刷新'), 409
             cache['tracks'] = public_rows
             cache['by_id'].update(by_id)
             cache['fetched_at'] = time.monotonic()
@@ -344,10 +395,10 @@ def configure_webdav(app):
         local_request()
         if not WEBDAV_ID.fullmatch(item_id):
             abort(400)
-        cfg, _ = store.get_config()
-        if not cfg:
-            abort(404)
         with lock:
+            cfg, _ = store.get_config()
+            if not cfg:
+                abort(404)
             entry = cache['by_id'].get(item_id)
         if not entry:
             abort(404)

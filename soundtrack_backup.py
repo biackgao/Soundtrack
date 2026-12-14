@@ -8,6 +8,8 @@ import re
 import shutil
 from sys import float_info
 from tempfile import TemporaryDirectory
+from threading import Lock
+from time import monotonic
 from uuid import uuid4
 from zipfile import ZIP_STORED, BadZipFile, ZipFile
 
@@ -221,12 +223,31 @@ def restore_backup(archive, library):
     return document
 
 
+BACKUP_TTL = 15 * 60
+MAX_PENDING_BACKUPS = 3
+
+
 def configure_backup(app, library):
     output_dir = TemporaryDirectory(prefix='soundtrack-backup-')
+    pending = {}
+    ticket_lock = Lock()
+
+    def prune():
+        now = monotonic()
+        for ticket, created in list(pending.items()):
+            if now - created < BACKUP_TTL and len(pending) <= MAX_PENDING_BACKUPS:
+                break
+            try:
+                (Path(output_dir.name) / (ticket + '.zip')).unlink(missing_ok=True)
+            except OSError:
+                continue  # Retry on the next request.
+            del pending[ticket]
 
     @app.post('/api/library/backup')
     def export_library():
         local_request()
+        with ticket_lock:
+            prune()
         request.max_form_parts = None
         ticket = uuid4().hex
         path = Path(output_dir.name) / (ticket + '.zip')
@@ -237,6 +258,9 @@ def configure_backup(app, library):
                 raise ValueError('歌单和喜欢记录过多，无法生成这个备份。')
             document = library_manifest(json.loads(data))
             missing = make_backup(path, document, request.files, library)
+            with ticket_lock:
+                pending[ticket] = monotonic()
+                prune()
             return jsonify(url=f'/api/library/backup/{ticket}', missingLocal=missing)
         except (ValueError, OSError, KeyError) as error:
             path.unlink(missing_ok=True)
@@ -246,11 +270,18 @@ def configure_backup(app, library):
     @app.get('/api/library/backup/<ticket>')
     def download_library(ticket):
         local_request()
-        if not re.fullmatch(r'[0-9a-f]{32}', ticket):
-            abort(404)
-        path = Path(output_dir.name) / (ticket + '.zip')
-        if not path.is_file():
-            abort(404)
+        with ticket_lock:
+            prune()
+            if ticket not in pending or monotonic() - pending[ticket] >= BACKUP_TTL:
+                abort(404)
+            path = Path(output_dir.name) / (ticket + '.zip')
+            if not path.is_file():
+                pending.pop(ticket)
+                abort(404)
+            size = path.stat().st_size
+            # Claimed files belong exclusively to the streaming response.
+            if request.method != 'HEAD':
+                pending.pop(ticket)
 
         def stream():
             try:
@@ -261,10 +292,17 @@ def configure_backup(app, library):
                 path.unlink(missing_ok=True)
 
         filename = f'Soundtrack-Backup-{date.today().isoformat()}.zip'
-        return Response(stream(), mimetype='application/zip', headers={'Content-Length': str(path.stat().st_size),
-                        'Content-Disposition': f'attachment; filename="{filename}"', 'Cache-Control': 'no-store'})
+        response = Response(None if request.method == 'HEAD' else stream(), mimetype='application/zip',
+                            headers={'Content-Length': str(size),
+                                     'Content-Disposition': f'attachment; filename="{filename}"',
+                                     'Cache-Control': 'no-store'})
+        if request.method != 'HEAD':
+            response.call_on_close(lambda: path.unlink(missing_ok=True))
+        return response
 
     def read_upload(preview):
+        with ticket_lock:
+            prune()
         upload = request.files.get('backup')
         if not upload:
             return jsonify(error='请选择声轨备份 ZIP 文件。'), 400

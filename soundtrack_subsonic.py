@@ -372,17 +372,34 @@ def configure_subsonic(player, local_library, data_dir):
                 expires = time.monotonic() + 10
             return cached
 
+    local_host = re.compile(r'(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?', re.I | re.ASCII)
+    local_origin = re.compile(r'http://(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?', re.I | re.ASCII)
+    sync_path = '/api/subsonic/sync-library'
+
+    def allowed_origin(origin):
+        if local_origin.fullmatch(origin):
+            return True
+        return request.path != sync_path and (
+            origin == 'file://' or re.fullmatch(r'app://[A-Za-z0-9._-]*(?::[0-9]{1,5})?', origin))
+
     @app.before_request
     def subsonic_loopback():
-        if request.path.startswith('/rest/') or request.path == '/api/subsonic/sync-library':
-            if request.remote_addr not in ('127.0.0.1', '::1'):
+        if request.path.startswith('/rest/') or request.path == sync_path:
+            origin = request.headers.get('Origin')
+            if (request.remote_addr not in ('127.0.0.1', '::1')
+                    or not local_host.fullmatch(request.headers.get('Host', ''))
+                    or (origin is not None and not allowed_origin(origin))):
                 abort(403)
 
     @app.after_request
     def subsonic_cors(response):
-        if request.path.startswith('/rest/'):
+        origin = request.headers.get('Origin')
+        if request.path.startswith('/rest/') or request.path == sync_path:
+            response.vary.add('Origin')
+            if not origin or not allowed_origin(origin) or response.status_code == 403:
+                return response
             response.headers.update({
-                'Access-Control-Allow-Origin': '*',
+                'Access-Control-Allow-Origin': origin,
                 'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
                 'Access-Control-Allow-Headers': request.headers.get(
                     'Access-Control-Request-Headers', 'Authorization, Content-Type, Range'),

@@ -18,7 +18,8 @@ from pathlib import Path
 from queue import Queue
 from tempfile import TemporaryDirectory
 from types import FunctionType
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
+import logging
 import webbrowser
 
 from flask import Response, jsonify, request, send_file
@@ -633,6 +634,34 @@ def persistent_cache_dir(root):
     return root / 'audio-cache'
 
 
+def _cache_origin(url):
+    parts = urlsplit(url)
+    if (parts.scheme not in ('http', 'https') or not parts.hostname
+            or parts.username is not None or '\\' in url):
+        raise ValueError('Invalid audio URL')
+    return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == 'https' else 80)
+
+
+def _fetch_cached_audio(url, headers, cookies):
+    origin = _cache_origin(url)
+    for hop in range(6):
+        response = fetch_audio(url, headers=headers, cookies=cookies, stream=True,
+                               timeout=(5, 10), allow_redirects=False)
+        if response.status_code not in (301, 302, 303, 307, 308):
+            return response
+        with response:
+            location = response.headers.get('Location')
+            if not location or hop == 5:
+                raise ValueError('Invalid audio redirect')
+            url = urljoin(url, location)
+            target = _cache_origin(url)
+            if target != origin:
+                cookies = {}
+                headers = {k: v for k, v in headers.items()
+                           if k.lower() in ('accept', 'accept-encoding', 'accept-language', 'user-agent')}
+            origin = target
+
+
 class SessionAudioCache:
     """Serialize publication, reader acquisition and eviction across both stores."""
 
@@ -864,22 +893,22 @@ class SessionAudioCache:
 
     def work(self):
         while (job := self.jobs.get()) is not None:
-            ticket, entry, disk = job
-            generation, key = ticket
+            ticket = None
             try:
+                ticket, entry, disk = job
+                generation, key = ticket
                 with self.lock:
                     if self.closed:
                         return
                     if generation != self.clear_generation:
                         continue
                 self.save(entry, generation, key, disk)
-            except (RequestException, OSError, ValueError, RuntimeError):
-                # Streaming through the existing endpoint remains available on a cache miss.
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).warning('Audio cache task failed (%s)', type(exc).__name__)
             finally:
-                with self.lock:
+                with self.lock, suppress(TypeError):
                     self.pending.discard(ticket)
-                    self.jobs.task_done()
+                self.jobs.task_done()
 
     def save(self, entry, generation, key, disk):
         if entry.get('source') == HIFINI_SOURCE_ID:
@@ -887,8 +916,7 @@ class SessionAudioCache:
         headers = {name: value for name, value in entry['headers'].items()
                    if name.lower() not in ('range', 'accept-encoding')}
         headers['Accept-Encoding'] = 'identity'
-        with fetch_audio(entry['song_info'].download_url, headers=headers, cookies=entry['cookies'],
-                         stream=True, timeout=(5, 10), verify=False) as incoming:
+        with _fetch_cached_audio(entry['song_info'].download_url, headers, entry['cookies']) as incoming:
             content_type = incoming.headers.get('Content-Type', '').lower()
             if incoming.status_code != 200 or content_type.startswith(('text/', 'application/json')):
                 return

@@ -221,6 +221,7 @@ const pvGpu = (() => {
     for(const key of ['size','mode','px','t','pulse','bass','spin','scan','progress','angle','camera']) uniforms[key]=null;
     program=compile(vertex,fragment,uniforms);
     points=compile(pointVertex,pointFragment,pointKeys);
+    canvas.hidden=!program;
     canvas.parentElement.classList.toggle('ready',!!program);
   }
   function init(){
@@ -228,8 +229,20 @@ const pvGpu = (() => {
     document.getElementById('pvGpuHost').append(canvas);
     gl=canvas.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true});
     if(!gl){canvas.hidden=true;return;}
-    canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();program=null;stop();});
-    canvas.addEventListener('webglcontextrestored',()=>{setup();sync(active,playing,style);});
+    canvas.addEventListener('webglcontextlost',e=>{
+      e.preventDefault();
+      canvas.parentElement.classList.remove('ready');
+      canvas.hidden=true;
+      program=points=null;
+      stop();
+      if(typeof syncStageFluid==='function') syncStageFluid();
+    });
+    canvas.addEventListener('webglcontextrestored',()=>{
+      setup();
+      if(!program) return;
+      sync(active,playing,style);
+      if(typeof syncStageFluid==='function') syncStageFluid();
+    });
     setup();
   }
   function sample(dt){
